@@ -1,0 +1,12 @@
+# macOS / iPadOS
+.DS_Store
+
+# Swift Playgrounds / Xcode
+.build/
+xcuserdata/
+*.xcuserstate
+DerivedData/
+
+# Editor
+*.swp
+*~

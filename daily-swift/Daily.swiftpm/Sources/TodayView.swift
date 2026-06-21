@@ -1,0 +1,204 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Heute / Dashboard
+
+struct TodayView: View {
+    @EnvironmentObject var store: Store
+    @State private var weatherIndex = 0
+    @State private var showMic = false
+    @StateObject private var backgroundSpeech = SpeechManager()
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                Color.bg.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Heute").font(.system(size: 34, weight: .bold))
+                            Text("Mittwoch · 6. Juni").font(.system(size: 14, weight: .medium)).foregroundColor(.text2)
+                        }
+
+                        TabView(selection: $weatherIndex) {
+                            ForEach(Array(store.weather.enumerated()), id: \.element.id) { idx, w in
+                                WeatherCard(day: w).tag(idx)
+                            }
+                        }
+                        .frame(height: 118)
+                        .tabViewStyle(.page(indexDisplayMode: .always))
+
+                        OutfitCard(text: store.weather[min(weatherIndex, store.weather.count - 1)].outfit)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            SectionHeader("Tagesplan")
+                            VStack(spacing: 0) {
+                                ForEach(store.events) { ev in TimelineRow(ev: ev) }
+                            }
+                            .background(Color.bgElev).cornerRadius(12)
+                        }
+
+                        SectionHeader("Flexibel heute")
+                        VStack(spacing: 0) {
+                            ForEach(store.flexTodos) { t in
+                                FlexRow(task: t).onTapGesture { store.toggleFlex(t) }
+                            }
+                        }
+                        .background(Color.bgElev).cornerRadius(14)
+
+                        Color.clear.frame(height: 90)
+                    }
+                    .padding(24)
+                }
+
+                Button { showMic = true } label: {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(.bg)
+                        .frame(width: 60, height: 60)
+                        .background(backgroundSpeech.isRecording ? Color.red : Color.accent)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(Color.red.opacity(backgroundSpeech.isRecording ? 0.45 : 0), lineWidth: 8)
+                                .scaleEffect(backgroundSpeech.isRecording ? 1.25 : 1.0)
+                                .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true),
+                                           value: backgroundSpeech.isRecording)
+                        )
+                        .shadow(color: (backgroundSpeech.isRecording ? Color.red : Color.accent).opacity(0.4), radius: 12, y: 4)
+                }
+                .onLongPressGesture(minimumDuration: 0.2, maximumDistance: 40) {
+                } onPressingChanged: { pressing in
+                    if pressing {
+                        startBackgroundCapture()
+                    } else {
+                        finishBackgroundCapture()
+                    }
+                }
+                .padding(.bottom, 20)
+            }
+            .navigationTitle("Heute")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showMic) { QuickCaptureSheet() }
+            .onAppear { backgroundSpeech.requestAuth() }
+            .onDisappear { backgroundSpeech.stop() }
+        }
+    }
+
+    private func startBackgroundCapture() {
+        guard !backgroundSpeech.isRecording else { return }
+        backgroundSpeech.start()
+    }
+
+    private func finishBackgroundCapture() {
+        guard backgroundSpeech.isRecording || !backgroundSpeech.transcript.isEmpty else { return }
+        backgroundSpeech.stop()
+        let transcript = backgroundSpeech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else { return }
+        store.addNote(transcript, body: transcript)
+        haptic(.medium)
+    }
+}
+
+struct SectionHeader: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundColor(.text2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct WeatherCard: View {
+    let day: WeatherDay
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(day.label.uppercased())
+                    .font(.system(size: 11.5, weight: .semibold)).foregroundColor(.white.opacity(0.6))
+                Text("\(day.temp)°").font(.system(size: 40, weight: .semibold))
+                Text(day.desc).font(.system(size: 13)).foregroundColor(.white.opacity(0.75))
+            }
+            Spacer()
+            Image(systemName: day.symbol)
+                .font(.system(size: 48)).foregroundColor(.white.opacity(0.95))
+                .symbolRenderingMode(.multicolor)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: day.rainy
+                    ? [Color(red: 0.12, green: 0.16, blue: 0.27), Color(red: 0.10, green: 0.12, blue: 0.19)]
+                    : [Color(red: 0.141, green: 0.188, blue: 0.275), Color(red: 0.102, green: 0.125, blue: 0.188)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .cornerRadius(18)
+    }
+}
+
+struct OutfitCard: View {
+    let text: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "tshirt.fill")
+                .font(.system(size: 17)).foregroundColor(.accent)
+                .frame(width: 34, height: 34).background(Color.accentSoft).cornerRadius(8)
+            Text(text).font(.system(size: 14))
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Color.bgElev).cornerRadius(14)
+    }
+}
+
+struct TimelineRow: View {
+    let ev: PlanEvent
+    var body: some View {
+        HStack(spacing: 9) {
+            Text(ev.time)
+                .font(.system(size: 12)).foregroundColor(.text2)
+                .frame(width: 46, alignment: .trailing)
+            Circle().fill(ev.cat.color).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ev.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(ev.now ? .accent : .white)
+                Text(ev.meta).font(.system(size: 11.5)).foregroundColor(.text2)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 9).padding(.horizontal, 14)
+        .background(ev.now ? Color.accentSoft : Color.clear)
+        .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
+    }
+}
+
+struct FlexRow: View {
+    let task: TaskItem
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().stroke(task.done ? Color.accent : Color.text3, lineWidth: 1.5)
+                    .frame(width: 22, height: 22)
+                if task.done {
+                    Circle().fill(Color.accent).frame(width: 22, height: 22)
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(.bg)
+                }
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(task.title)
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundColor(task.done ? .text2 : .white)
+                    .strikethrough(task.done)
+                Text(task.meta).font(.system(size: 12.5)).foregroundColor(.text2)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 11).padding(.horizontal, 14)
+        .contentShape(Rectangle())
+        .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
+    }
+}
