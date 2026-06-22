@@ -5,7 +5,7 @@
 	<key>AppSettings</key>
 	<dict>
 		<key>appIconPlaceholderGlyphName</key>
-		<string>car</string>
+		<string>sun</string>
 		<key>appSettingsVersion</key>
 		<integer>1</integer>
 	</dict>
