@@ -62,3 +62,41 @@ In Working Copy am iPad brauchst du keine Befehle — dort sind das Knöpfe
 
 Passiert nur, wenn beide Seiten dieselbe Stelle gleichzeitig geändert haben.
 Kein Drama — einfach Claude Bescheid geben, dann lösen wir das gemeinsam auf.
+
+---
+
+## Git-Konzepte kurz erklärt
+
+**Was ein Branch ist**
+Eine parallele Zeitlinie deines Projekts. Alle Dateien sind dabei, aber Änderungen auf diesem Branch berühren keinen anderen.
+
+**main**
+Der Haupt-Branch — der saubere, funktionierende Stand des Projekts. Hierauf landet alles, was fertig und getestet ist.
+
+**origin/main**
+Die Spiegelung von main auf GitHub. Wird aktualisiert wenn du pushst oder pullst — zeigt dir „so sieht GitHub gerade aus."
+
+**Fetch**
+„Schau nach was auf GitHub neu ist, aber ändere noch nichts bei mir." Wie den Briefkasten leeren ohne die Post zu öffnen.
+
+**Commit**
+Ein Schnappschuss deiner aktuellen Änderungen mit einer Nachricht. Git merkt sich diesen Zustand für immer — du kannst jederzeit zurück.
+
+**Branch wechseln**
+Git schreibt die Dateien auf deinem Gerät sofort um. Swift Playgrounds sieht danach automatisch die andere Version.
+
+## Branch-Workflow
+
+Branches nutzen wir damit wir gleichzeitig arbeiten können, ohne uns in die Quere zu kommen:
+
+- Du erstellst einen Branch (z.B. `rico/notizen`), arbeitest daran, committst und pushst
+- Claude arbeitet auf einem eigenen Branch (z.B. `feature/spracheingabe`)
+- main bleibt immer der saubere Stand — dort landet nur was fertig ist
+- Wenn ein Branch fertig ist: Claude schaut drüber, dann wird gemergt
+
+**Branch erstellen in Working Copy:**
+1. Branch-Name oben antippen → **New Branch**
+2. Name eingeben (Kleinbuchstaben, kein Leerzeichen, z.B. `rico/notizen`)
+3. Beim ersten Push fragt Working Copy ob es den Branch auf GitHub anlegen soll → Ja
+
+**Branch-Namen:** Nur Kleinbuchstaben, Zahlen, `-` und `/`. Kein Leerzeichen, keine Umlaute.
