@@ -22,18 +22,28 @@ struct TodayView: View {
 
                         TabView(selection: $weatherIndex) {
                             ForEach(Array(store.weather.enumerated()), id: \.element.id) { idx, w in
-                                WeatherCard(day: w).tag(idx)
+                                WeatherHeroCard(day: w).tag(idx)
                             }
                         }
-                        .frame(height: 118)
+                        .frame(height: 210)
                         .tabViewStyle(.page(indexDisplayMode: .always))
 
-                        OutfitCard(text: store.weather[min(weatherIndex, store.weather.count - 1)].outfit)
-
                         VStack(alignment: .leading, spacing: 10) {
-                            SectionHeader("Tagesplan")
+                            let dayLabel = store.weather.isEmpty ? "Heute" : store.weather[min(weatherIndex, store.weather.count - 1)].label
+                            let dayEvents = eventsForWeatherIndex(weatherIndex)
+
+                            SectionHeader("Tagesplan · \(dayLabel)")
                             VStack(spacing: 0) {
-                                ForEach(store.events) { ev in TimelineRow(ev: ev) }
+                                if dayEvents.isEmpty {
+                                    Text("Keine Termine")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(.text2)
+                                        .padding(.vertical, 12)
+                                        .padding(.horizontal, 14)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    ForEach(dayEvents) { ev in CalEventRow(ev: ev) }
+                                }
                             }
                             .background(Color.bgElev).cornerRadius(12)
                         }
@@ -85,6 +95,16 @@ struct TodayView: View {
         }
     }
 
+    private func eventsForWeatherIndex(_ idx: Int) -> [CalEvent] {
+        let calendar = Calendar.current
+        let todayWeekday = calendar.component(.weekday, from: Date())
+        let todayDay = (todayWeekday + 5) % 7
+        let targetDay = (todayDay + idx) % 7
+
+        return store.calendarEvents.filter { $0.day == targetDay }
+            .sorted { $0.startMinutes < $1.startMinutes }
+    }
+
     private func startBackgroundCapture() {
         guard !backgroundSpeech.isRecording else { return }
         backgroundSpeech.start()
@@ -111,31 +131,57 @@ struct SectionHeader: View {
     }
 }
 
-struct WeatherCard: View {
+struct WeatherHeroCard: View {
     let day: WeatherDay
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(day.label.uppercased())
-                    .font(.system(size: 11.5, weight: .semibold)).foregroundColor(.white.opacity(0.6))
-                Text("\(day.temp)°").font(.system(size: 40, weight: .semibold))
-                Text(day.desc).font(.system(size: 13)).foregroundColor(.white.opacity(0.75))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(day.label.uppercased())
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.55))
+                    Text("\(day.temp)°")
+                        .font(.system(size: 52, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(day.desc)
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.75))
+                }
+                Spacer()
+                Image(systemName: day.symbol)
+                    .font(.system(size: 56))
+                    .foregroundColor(.white.opacity(0.95))
+                    .symbolRenderingMode(.multicolor)
+                    .padding(.top, 4)
             }
-            Spacer()
-            Image(systemName: day.symbol)
-                .font(.system(size: 48)).foregroundColor(.white.opacity(0.95))
-                .symbolRenderingMode(.multicolor)
+            .padding(.bottom, 14)
+
+            Divider()
+                .background(Color.white.opacity(0.15))
+                .padding(.bottom, 10)
+
+            HStack(spacing: 8) {
+                Image(systemName: "tshirt.fill")
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.7))
+                Text(day.outfit)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.8))
+                Spacer()
+            }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 200, alignment: .leading)
         .background(
             LinearGradient(
-                colors: day.rainy
-                    ? [Color(red: 0.12, green: 0.16, blue: 0.27), Color(red: 0.10, green: 0.12, blue: 0.19)]
-                    : [Color(red: 0.141, green: 0.188, blue: 0.275), Color(red: 0.102, green: 0.125, blue: 0.188)],
-                startPoint: .topLeading, endPoint: .bottomTrailing)
+                colors: [
+                    Color(red: 0.12, green: 0.20, blue: 0.38),
+                    Color(red: 0.07, green: 0.10, blue: 0.20)
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
         )
-        .cornerRadius(18)
+        .cornerRadius(20)
     }
 }
 
@@ -172,6 +218,27 @@ struct TimelineRow: View {
         }
         .padding(.vertical, 9).padding(.horizontal, 14)
         .background(ev.now ? Color.accentSoft : Color.clear)
+        .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
+    }
+}
+
+struct CalEventRow: View {
+    let ev: CalEvent
+    var body: some View {
+        HStack(spacing: 9) {
+            Text(ev.startLabel)
+                .font(.system(size: 12)).foregroundColor(.text2)
+                .frame(width: 46, alignment: .trailing)
+            Circle().fill(ev.cat.color).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ev.title)
+                    .font(.system(size: 14, weight: .medium))
+                Text("bis \(ev.endLabel)")
+                    .font(.system(size: 11.5)).foregroundColor(.text2)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 9).padding(.horizontal, 14)
         .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
     }
 }
