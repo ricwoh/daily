@@ -5,6 +5,8 @@ import UIKit
 
 struct CalendarView: View {
     @EnvironmentObject var store: Store
+    enum CalMode: String, CaseIterable { case week = "Woche", month = "Monat" }
+
     private let days = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
     private let displayHours = Array(8...20)
     private let gridHours = Array(8..<20)
@@ -18,6 +20,7 @@ struct CalendarView: View {
     @State private var selectedEvent: CalEvent?
     @State private var draggingEventID: UUID?
     @State private var dragTranslation: CGSize = .zero
+    @State private var mode: CalMode = .week
 
     private var minuteH: CGFloat { hourH / 60 }
     private var gridHeight: CGFloat { CGFloat(endOfDay - startOfDay) * minuteH }
@@ -26,60 +29,22 @@ struct CalendarView: View {
         NavigationStack {
             ZStack {
                 Color.bg.ignoresSafeArea()
-                ScrollView(.vertical) {
-                    HStack(alignment: .top, spacing: 0) {
-                        // Stunden-Spalte
-                        VStack(spacing: 0) {
-                            Color.clear.frame(height: 28)
-                            ForEach(displayHours, id: \.self) { h in
-                                Text("\(h)")
-                                    .font(.system(size: 11)).foregroundColor(.text3)
-                                    .frame(width: 30, height: h == 20 ? CGFloat(1) : hourH, alignment: .top)
-                            }
-                        }
-                        // Tages-Spalten (gleichmäßig über volle Breite)
-                        ForEach(0..<7, id: \.self) { d in
-                            VStack(spacing: 0) {
-                                Text(days[d])
-                                    .font(.system(size: 13, weight: d == 2 ? .bold : .medium))
-                                    .foregroundColor(d == 2 ? .accent : .text2)
-                                    .frame(height: 28)
-                                ZStack(alignment: .top) {
-                                    VStack(spacing: 0) {
-                                        ForEach(gridHours, id: \.self) { _ in
-                                            VStack(spacing: 0) {
-                                                ForEach(0..<4, id: \.self) { slot in
-                                                    Color.clear
-                                                        .frame(height: hourH / 4)
-                                                        .overlay(
-                                                            Divider().background(Color.text3.opacity(slot == 0 ? 0.26 : 0.10)),
-                                                            alignment: .top
-                                                        )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // Termine aus dem Store
-                                    GeometryReader { geo in
-                                        ForEach(store.calendarEvents.filter { $0.day == d }) { ev in
-                                            eventPill(ev, columnWidth: geo.size.width)
-                                        }
-                                    }
-                                }
-                                .frame(height: gridHeight)
-                                .contentShape(Rectangle())
-                                .onTapGesture { location in
-                                    let rawMin = Int(location.y / minuteH) + startOfDay
-                                    let snapped = (rawMin / 15) * 15
-                                    addDay = d
-                                    addStartMinutes = max(startOfDay, min(endOfDay, snapped))
-                                    showAddEvent = true
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
+                VStack(spacing: 0) {
+                    Picker("Ansicht", selection: $mode) {
+                        ForEach(CalMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+
+                    Group {
+                        switch mode {
+                        case .week:
+                            weekView
+                        case .month:
+                            MonthGridView { mode = .week }
                         }
                     }
-                    .padding(.horizontal, 12)
                 }
             }
             .navigationTitle("Kalender")
@@ -92,45 +57,205 @@ struct CalendarView: View {
         }
     }
 
+    private var weekView: some View {
+        ScrollView(.vertical) {
+            HStack(alignment: .top, spacing: 0) {
+                // Stunden-Spalte
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 28)
+                    ForEach(displayHours, id: \.self) { h in
+                        Text("\(h)")
+                            .font(.system(size: 11)).foregroundColor(.text3)
+                            .frame(width: 30, height: h == 20 ? CGFloat(1) : hourH, alignment: .top)
+                    }
+                }
+                // Tages-Spalten (gleichmäßig über volle Breite)
+                ForEach(0..<7, id: \.self) { d in
+                    VStack(spacing: 0) {
+                        Text(days[d])
+                            .font(.system(size: 13, weight: d == 2 ? .bold : .medium))
+                            .foregroundColor(d == 2 ? .accent : .text2)
+                            .frame(height: 28)
+                        ZStack(alignment: .top) {
+                            VStack(spacing: 0) {
+                                ForEach(gridHours, id: \.self) { _ in
+                                    VStack(spacing: 0) {
+                                        ForEach(0..<4, id: \.self) { slot in
+                                            Color.clear
+                                                .frame(height: hourH / 4)
+                                                .overlay(
+                                                    Divider().background(Color.text3.opacity(slot == 0 ? 0.26 : 0.10)),
+                                                    alignment: .top
+                                                )
+                                        }
+                                    }
+                                }
+                            }
+                            // Termine aus dem Store
+                            GeometryReader { geo in
+                                ForEach(store.calendarEvents.filter { $0.day == d }) { ev in
+                                    eventPill(ev, columnWidth: geo.size.width)
+                                }
+                            }
+                        }
+                        .frame(height: gridHeight)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            let rawMin = Int(location.y / minuteH) + startOfDay
+                            let snapped = (rawMin / 15) * 15
+                            addDay = d
+                            addStartMinutes = max(startOfDay, min(endOfDay, snapped))
+                            showAddEvent = true
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
     private func eventPill(_ ev: CalEvent, columnWidth: CGFloat) -> some View {
         let isDragging = draggingEventID == ev.id
-        let dragY = isDragging ? dragTranslation.height : 0
+        let pillHeight = max(16, CGFloat(ev.durationMinutes) * minuteH - 4)
+        let baseCenterY = CGFloat(ev.startMinutes - startOfDay) * minuteH + 2 + pillHeight / 2
+        let isOverlapping = overlapsAnother(ev)
         let dragX = isDragging ? dragTranslation.width : 0
+        let dragY = isDragging ? dragTranslation.height : 0
 
         return VStack(alignment: .leading, spacing: 2) {
             Text(ev.title).font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white).lineLimit(1)
-            Text("\(ev.startLabel)-\(ev.endLabel)").font(.system(size: 9)).foregroundColor(.white.opacity(0.82))
+            Text("\(ev.startLabel)-\(ev.endLabel)").font(.system(size: 9))
+                .foregroundColor(.white.opacity(0.82))
             Spacer(minLength: 0)
         }
         .padding(6)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: max(16, CGFloat(ev.durationMinutes) * minuteH - 4))
-        .background(ev.cat.color.opacity(0.86))
+        .frame(width: max(10, columnWidth - 6), height: pillHeight, alignment: .topLeading)
+        .background(ev.cat.color.opacity(isOverlapping ? 0.55 : 0.9))
         .cornerRadius(7)
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.white.opacity(isOverlapping ? 0.5 : 0), lineWidth: 1)
+        )
         .shadow(color: .black.opacity(isDragging ? 0.35 : 0), radius: isDragging ? 10 : 0, y: isDragging ? 5 : 0)
-        .scaleEffect(isDragging ? 1.03 : 1)
-        .padding(.horizontal, 3)
-        .offset(x: dragX, y: CGFloat(ev.startMinutes - startOfDay) * minuteH + 2 + dragY)
-        .zIndex(isDragging ? 10 : 1)
+        .scaleEffect(isDragging ? 1.04 : 1)
         .contentShape(Rectangle())
-        .highPriorityGesture(TapGesture().onEnded { selectedEvent = ev })
+        .position(x: columnWidth / 2 + dragX, y: baseCenterY + dragY)
+        .zIndex(isDragging ? 100 : 1)
         .gesture(
-            DragGesture(minimumDistance: 4)
+            DragGesture(minimumDistance: 0)
                 .onChanged { value in
-                    draggingEventID = ev.id
+                    if draggingEventID != ev.id { draggingEventID = ev.id }
                     dragTranslation = value.translation
                 }
                 .onEnded { value in
-                    let minuteDelta = Int((value.translation.height / minuteH / 15).rounded()) * 15
-                    let dayDelta = columnWidth > 0 ? Int((value.translation.width / columnWidth).rounded()) : 0
-                    let newStart = max(startOfDay, min(endOfDay - ev.durationMinutes, ev.startMinutes + minuteDelta))
-                    store.moveEvent(ev, toDay: ev.day + dayDelta, startMinutes: newStart)
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    let moved = abs(value.translation.width) > 6 || abs(value.translation.height) > 6
+                    if moved {
+                        let minuteDelta = Int((value.translation.height / minuteH / 15).rounded()) * 15
+                        let dayDelta = columnWidth > 0 ? Int((value.translation.width / columnWidth).rounded()) : 0
+                        let newStart = max(startOfDay, min(endOfDay - ev.durationMinutes, ev.startMinutes + minuteDelta))
+                        store.moveEvent(ev, toDay: ev.day + dayDelta, startMinutes: newStart)
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    } else {
+                        selectedEvent = ev
+                    }
                     draggingEventID = nil
                     dragTranslation = .zero
                 }
         )
+    }
+
+    private func overlapsAnother(_ ev: CalEvent) -> Bool {
+        store.calendarEvents.contains { other in
+            other.id != ev.id
+            && other.day == ev.day
+            && other.startMinutes < ev.endMinutes
+            && ev.startMinutes < other.endMinutes
+        }
+    }
+}
+
+struct MonthGridView: View {
+    @EnvironmentObject var store: Store
+    let onSelectDay: () -> Void
+    private let weekdayLabels = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
+
+    var body: some View {
+        let cal = Calendar.current
+        let today = Date()
+        let monthRange = cal.range(of: .day, in: .month, for: today)!
+        let firstOfMonth = cal.date(from: cal.dateComponents([.year, .month], from: today))!
+        let firstWeekdayIndex = (cal.component(.weekday, from: firstOfMonth) + 5) % 7
+
+        ScrollView {
+            VStack(spacing: 10) {
+                Text(monthTitle(today, cal: cal))
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(weekdayLabels, id: \.self) { d in
+                        Text(d)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.text2)
+                    }
+                }
+
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(0..<firstWeekdayIndex, id: \.self) { _ in
+                        Color.clear.frame(height: 56)
+                    }
+                    ForEach(1...monthRange.count, id: \.self) { dayNum in
+                        let weekdayIdx = (firstWeekdayIndex + dayNum - 1) % 7
+                        let dayEvents = store.calendarEvents.filter { $0.day == weekdayIdx }
+                        let isToday = cal.component(.day, from: today) == dayNum
+                        dayCell(dayNum: dayNum, events: dayEvents, isToday: isToday)
+                            .onTapGesture { onSelectDay() }
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func dayCell(dayNum: Int, events: [CalEvent], isToday: Bool) -> some View {
+        VStack(spacing: 6) {
+            Text("\(dayNum)")
+                .font(.system(size: 13, weight: isToday ? .bold : .medium))
+                .foregroundColor(isToday ? .accent : .white)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+
+            HStack(spacing: 3) {
+                ForEach(events.prefix(3)) { event in
+                    Circle()
+                        .fill(event.cat.color)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Spacer(minLength: 0)
+        }
+        .padding(6)
+        .frame(height: 56)
+        .background(isToday ? Color.accentSoft : Color.bgElev)
+        .cornerRadius(7)
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(isToday ? Color.accent : Color.text3.opacity(0.18), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+    }
+
+    private func monthTitle(_ date: Date, cal: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = cal
+        formatter.locale = Locale.current
+        formatter.dateFormat = "LLLL yyyy"
+        return formatter.string(from: date)
     }
 }
 
