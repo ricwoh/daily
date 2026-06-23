@@ -14,52 +14,51 @@ struct TodayView: View {
             ZStack(alignment: .bottom) {
                 Color.bg.ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Heute").font(.system(size: 34, weight: .bold))
-                            Text("Mittwoch · 6. Juni").font(.system(size: 14, weight: .medium)).foregroundColor(.text2)
-                        }
-
+                    VStack(spacing: 0) {
                         TabView(selection: $weatherIndex) {
                             ForEach(Array(store.weather.enumerated()), id: \.element.id) { idx, w in
-                                WeatherHeroCard(day: w).tag(idx)
+                                WeatherFullBleedHeader(day: w).tag(idx)
                             }
                         }
-                        .frame(height: 210)
+                        .frame(height: 360)
                         .tabViewStyle(.page(indexDisplayMode: .always))
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            let dayLabel = store.weather.isEmpty ? "Heute" : store.weather[min(weatherIndex, store.weather.count - 1)].label
-                            let dayEvents = eventsForWeatherIndex(weatherIndex)
+                        VStack(alignment: .leading, spacing: 18) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                let dayLabel = store.weather.isEmpty ? "Heute" : store.weather[min(weatherIndex, store.weather.count - 1)].label
+                                let dayEvents = eventsForWeatherIndex(weatherIndex)
 
-                            SectionHeader("Tagesplan · \(dayLabel)")
+                                SectionHeader("Tagesplan · \(dayLabel)")
+                                VStack(spacing: 0) {
+                                    if dayEvents.isEmpty {
+                                        Text("Keine Termine")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.text2)
+                                            .padding(.vertical, 12)
+                                            .padding(.horizontal, 14)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else {
+                                        ForEach(dayEvents) { ev in CalEventRow(ev: ev) }
+                                    }
+                                }
+                                .background(Color.bgElev).cornerRadius(12)
+                            }
+
+                            SectionHeader("Flexibel heute")
                             VStack(spacing: 0) {
-                                if dayEvents.isEmpty {
-                                    Text("Keine Termine")
-                                        .font(.system(size: 14))
-                                        .foregroundColor(.text2)
-                                        .padding(.vertical, 12)
-                                        .padding(.horizontal, 14)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                } else {
-                                    ForEach(dayEvents) { ev in CalEventRow(ev: ev) }
+                                ForEach(store.flexTodos) { t in
+                                    FlexRow(task: t).onTapGesture { store.toggleFlex(t) }
                                 }
                             }
-                            .background(Color.bgElev).cornerRadius(12)
-                        }
+                            .background(Color.bgElev).cornerRadius(14)
 
-                        SectionHeader("Flexibel heute")
-                        VStack(spacing: 0) {
-                            ForEach(store.flexTodos) { t in
-                                FlexRow(task: t).onTapGesture { store.toggleFlex(t) }
-                            }
+                            Color.clear.frame(height: 90)
                         }
-                        .background(Color.bgElev).cornerRadius(14)
-
-                        Color.clear.frame(height: 90)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 4)
                     }
-                    .padding(24)
                 }
+                .ignoresSafeArea(edges: .top)
 
                 Button { showMic = true } label: {
                     Image(systemName: "mic.fill")
@@ -89,6 +88,7 @@ struct TodayView: View {
             }
             .navigationTitle("Heute")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(isPresented: $showMic) { QuickCaptureSheet() }
             .onAppear { backgroundSpeech.requestAuth() }
             .onDisappear { backgroundSpeech.stop() }
@@ -131,57 +131,59 @@ struct SectionHeader: View {
     }
 }
 
-struct WeatherHeroCard: View {
+struct WeatherFullBleedHeader: View {
     let day: WeatherDay
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Text(day.label.uppercased())
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white.opacity(0.6))
+                .padding(.bottom, 6)
+
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(day.label.uppercased())
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.55))
-                    Text("\(day.temp)°")
-                        .font(.system(size: 52, weight: .bold))
-                        .foregroundColor(.white)
-                    Text(day.desc)
-                        .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.75))
-                }
+                Text("\(day.temp)°")
+                    .font(.system(size: 72, weight: .bold))
+                    .foregroundColor(.white)
                 Spacer()
                 Image(systemName: day.symbol)
-                    .font(.system(size: 56))
+                    .font(.system(size: 60))
                     .foregroundColor(.white.opacity(0.95))
                     .symbolRenderingMode(.multicolor)
-                    .padding(.top, 4)
+                    .padding(.top, 8)
             }
-            .padding(.bottom, 14)
 
-            Divider()
-                .background(Color.white.opacity(0.15))
-                .padding(.bottom, 10)
+            Text(day.desc)
+                .font(.system(size: 15))
+                .foregroundColor(.white.opacity(0.78))
+                .padding(.top, 2)
 
-            HStack(spacing: 8) {
+            Spacer(minLength: 20)
+
+            HStack(spacing: 9) {
                 Image(systemName: "tshirt.fill")
-                    .font(.system(size: 13))
+                    .font(.system(size: 14))
                     .foregroundColor(.white.opacity(0.7))
                 Text(day.outfit)
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.8))
+                    .font(.system(size: 14))
+                    .foregroundColor(.white.opacity(0.82))
                 Spacer()
             }
+            .padding(.bottom, 28)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 200, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 64)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             LinearGradient(
-                colors: [
-                    Color(red: 0.12, green: 0.20, blue: 0.38),
-                    Color(red: 0.07, green: 0.10, blue: 0.20)
+                stops: [
+                    .init(color: Color(red: 0.16, green: 0.28, blue: 0.52), location: 0.0),
+                    .init(color: Color(red: 0.10, green: 0.16, blue: 0.34), location: 0.45),
+                    .init(color: Color(red: 0.04, green: 0.06, blue: 0.14), location: 0.78),
+                    .init(color: .black, location: 1.0)
                 ],
                 startPoint: .top, endPoint: .bottom
             )
         )
-        .cornerRadius(20)
     }
 }
 
