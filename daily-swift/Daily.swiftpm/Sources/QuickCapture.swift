@@ -10,6 +10,8 @@ final class SpeechManager: ObservableObject {
     @Published var transcript = ""
     @Published var isRecording = false
     @Published var authorized = false
+    @Published var level: CGFloat = 0
+    @Published var errorMessage: String?
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -29,10 +31,15 @@ final class SpeechManager: ObservableObject {
             requestAuth(startAfterAuthorization: true)
             return
         }
-        guard let recognizer, recognizer.isAvailable else { return }
+        guard let recognizer, recognizer.isAvailable else {
+            errorMessage = "Spracherkennung für Deutsch ist gerade nicht verfügbar."
+            level = 0
+            return
+        }
 
         finishRecording(cancelTask: true, markStopped: false)
         transcript = ""
+        errorMessage = nil
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
@@ -45,8 +52,22 @@ final class SpeechManager: ObservableObject {
             request = recognitionRequest
 
             let recordingFormat = inputNode.outputFormat(forBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak recognitionRequest] buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self, weak recognitionRequest] buffer, _ in
                 recognitionRequest?.append(buffer)
+                guard let channel = buffer.floatChannelData?[0] else { return }
+                let frames = Int(buffer.frameLength)
+                guard frames > 0 else { return }
+                var sum: Float = 0
+                for i in 0..<frames {
+                    let s = channel[i]
+                    sum += s * s
+                }
+                let rms = sqrt(sum / Float(frames))
+                let normalized = CGFloat(min(1, max(0, rms * 12)))
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.level = self.level * 0.6 + normalized * 0.4
+                }
             }
             hasInputTap = true
 
@@ -66,6 +87,7 @@ final class SpeechManager: ObservableObject {
                 }
             }
         } catch {
+            errorMessage = "Aufnahme konnte nicht gestartet werden."
             finishRecording(cancelTask: true)
         }
     }
@@ -80,8 +102,14 @@ final class SpeechManager: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.authorized = (status == .authorized)
-                if self.authorized && startAfterAuthorization && self.wantsRecording {
-                    self.start()
+                if self.authorized {
+                    self.errorMessage = nil
+                    if startAfterAuthorization && self.wantsRecording {
+                        self.start()
+                    }
+                } else {
+                    self.errorMessage = "Bitte Mikrofon- und Spracherkennung in den Einstellungen erlauben."
+                    self.level = 0
                 }
             }
         }
@@ -105,6 +133,7 @@ final class SpeechManager: ObservableObject {
         }
         task = nil
         isRecording = false
+        level = 0
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
@@ -129,9 +158,16 @@ struct QuickCaptureSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let error = speech.errorMessage {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                            .font(.system(size: 13))
+                    }
+                }
                 if speech.isRecording {
                     Section {
-                        VoiceWaveView()
+                        VoiceWaveView(level: speech.level)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                     }
@@ -220,25 +256,21 @@ struct QuickCaptureSheet: View {
 }
 
 struct VoiceWaveView: View {
-    @State private var animate = false
-    private let heights: [CGFloat] = [12, 22, 34, 26, 42, 28, 36, 20, 14]
+    var level: CGFloat
+    private let barCount = 9
+    private let baseHeights: [CGFloat] = [12, 22, 34, 26, 42, 28, 36, 20, 14]
 
     var body: some View {
         HStack(spacing: 5) {
-            ForEach(heights.indices, id: \.self) { idx in
+            ForEach(0..<barCount, id: \.self) { idx in
+                let factor = 0.35 + level * 1.1
+                let h = max(6, baseHeights[idx] * factor)
                 RoundedRectangle(cornerRadius: 3)
                     .fill(Color.accent)
-                    .frame(width: 5, height: animate ? heights[idx] : max(8, heights[idx] * 0.45))
-                    .animation(
-                        .easeInOut(duration: 0.58)
-                        .repeatForever(autoreverses: true)
-                        .delay(Double(idx) * 0.06),
-                        value: animate
-                    )
+                    .frame(width: 5, height: h)
+                    .animation(.easeOut(duration: 0.12), value: level)
             }
         }
         .frame(height: 48)
-        .onAppear { animate = true }
-        .onDisappear { animate = false }
     }
 }
