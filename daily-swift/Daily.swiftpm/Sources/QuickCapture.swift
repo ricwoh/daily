@@ -14,6 +14,12 @@ final class SpeechManager: ObservableObject {
     @Published var level: CGFloat = 0
     @Published var errorMessage: String?
 
+    // Diagnose-Felder (für das Status-Panel im Sheet)
+    @Published var engineRunning = false
+    @Published var recognizerAvailable = false
+    @Published var didReceiveAudio = false
+    @Published var lastRecognitionEvent = "—"
+
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -87,6 +93,7 @@ final class SpeechManager: ObservableObject {
             ensureSpeechAuthorization(startAfterAuthorization: true)
             return
         }
+        recognizerAvailable = recognizer?.isAvailable ?? false
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "Spracherkennung für Deutsch ist gerade nicht verfügbar."
             level = 0
@@ -97,10 +104,13 @@ final class SpeechManager: ObservableObject {
         transcript = ""
         errorMessage = nil
         receivedAudioFrames = false
+        didReceiveAudio = false
+        lastRecognitionEvent = "gestartet"
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
-            try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])
+            // .default statt .measurement: zuverlässigeres Mikrofon-Routing auf dem iPad
+            try audioSession.setCategory(.record, mode: .default, options: [.duckOthers])
             try audioSession.setActive(true)
 
             let inputNode = engine.inputNode
@@ -121,6 +131,7 @@ final class SpeechManager: ObservableObject {
                 guard frames > 0 else { return }
                 Task { @MainActor in
                     self?.receivedAudioFrames = true
+                    self?.didReceiveAudio = true
                 }
                 guard let channel = buffer.floatChannelData?[0] else { return }
                 var sum: Float = 0
@@ -140,6 +151,7 @@ final class SpeechManager: ObservableObject {
             engine.prepare()
             try engine.start()
             isRecording = true
+            engineRunning = engine.isRunning
             startAudioWatchdog()
 
             task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
@@ -147,10 +159,14 @@ final class SpeechManager: ObservableObject {
                     guard let self else { return }
                     if let result {
                         self.transcript = result.bestTranscription.formattedString
+                        self.lastRecognitionEvent = "Text: \(result.bestTranscription.formattedString.isEmpty ? "(leer)" : "ok")"
+                    }
+                    if let error {
+                        self.lastRecognitionEvent = "Fehler: \(error.localizedDescription)"
                     }
                     if error != nil || result?.isFinal == true {
                         if error != nil {
-                            self.errorMessage = "Spracherkennung wurde wegen eines Fehlers beendet."
+                            self.errorMessage = "Spracherkennung-Fehler: \(error?.localizedDescription ?? "unbekannt")"
                         }
                         self.finishRecording(cancelTask: false)
                     }
@@ -208,6 +224,7 @@ final class SpeechManager: ObservableObject {
         }
         task = nil
         isRecording = false
+        engineRunning = false
         level = 0
         receivedAudioFrames = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -246,6 +263,26 @@ struct QuickCaptureSheet: View {
                         VoiceWaveView(level: speech.level)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
+                    }
+                }
+                Section("Diagnose (Mikrofon)") {
+                    diagRow("Spracherkennung erlaubt", speech.authorized)
+                    diagRow("Mikrofon erlaubt", speech.micAuthorized)
+                    diagRow("Recognizer verfügbar", speech.recognizerAvailable)
+                    diagRow("Audio-Engine läuft", speech.engineRunning)
+                    diagRow("Mikrofon-Signal kommt an", speech.didReceiveAudio)
+                    HStack {
+                        Text("Pegel").font(.system(size: 13))
+                        Spacer()
+                        Text(String(format: "%.2f", speech.level))
+                            .font(.system(size: 13, design: .monospaced)).foregroundColor(.text2)
+                    }
+                    HStack {
+                        Text("Erkennung").font(.system(size: 13))
+                        Spacer()
+                        Text(speech.lastRecognitionEvent)
+                            .font(.system(size: 12)).foregroundColor(.text2)
+                            .lineLimit(1)
                     }
                 }
                 Section("Was hast du auf dem Herzen?") {
@@ -306,6 +343,16 @@ struct QuickCaptureSheet: View {
             if focused {
                 speech.stop()
             }
+        }
+    }
+
+    private func diagRow(_ label: String, _ ok: Bool) -> some View {
+        HStack {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundColor(ok ? .green : .red)
+                .font(.system(size: 14))
+            Text(label).font(.system(size: 13))
+            Spacer()
         }
     }
 
