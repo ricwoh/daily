@@ -20,10 +20,6 @@ let package = Package(
             bundleVersion: "1",
             appIcon: .placeholder(icon: .car),
             accentColor: .presetColor(.orange),
-            capabilities: [
-                .microphone(purposeString: "Daily nutzt das Mikrofon, um deine Spracheingaben aufzunehmen."),
-                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um.")
-            ],
             supportedDeviceFamilies: [
                 .pad,
                 .phone
@@ -33,6 +29,10 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
+            ],
+            capabilities: [
+                .microphone(purposeString: "Daily nutzt das Mikrofon, um deine Spracheingaben aufzunehmen."),
+                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um.")
             ]
         )
     ],
