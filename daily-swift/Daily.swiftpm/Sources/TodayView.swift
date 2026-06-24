@@ -21,7 +21,12 @@ struct TodayView: View {
                             }
                         }
                         .frame(height: 360)
-                        .tabViewStyle(.page(indexDisplayMode: .always))
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .overlay(alignment: .bottom) {
+                            DayScrubberBar(count: store.weather.count, index: weatherIndex)
+                                .padding(.horizontal, 24)
+                                .padding(.bottom, 14)
+                        }
 
                         VStack(alignment: .leading, spacing: 18) {
                             VStack(alignment: .leading, spacing: 10) {
@@ -173,17 +178,77 @@ struct WeatherFullBleedHeader: View {
         .padding(.horizontal, 24)
         .padding(.top, 64)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: Color(red: 0.16, green: 0.28, blue: 0.52), location: 0.0),
-                    .init(color: Color(red: 0.10, green: 0.16, blue: 0.34), location: 0.45),
-                    .init(color: Color(red: 0.04, green: 0.06, blue: 0.14), location: 0.78),
-                    .init(color: .black, location: 1.0)
-                ],
-                startPoint: .top, endPoint: .bottom
+        .background(weatherGradient(for: day))
+    }
+
+    private func weatherGradient(for day: WeatherDay) -> LinearGradient {
+        let colors: (top: Color, middle: Color)
+
+        if day.rainy || day.symbol == "cloud.rain.fill" {
+            colors = (
+                Color(red: 0.20, green: 0.26, blue: 0.36),
+                Color(red: 0.08, green: 0.11, blue: 0.17)
             )
+        } else if day.symbol == "sun.max.fill" {
+            colors = (
+                Color(red: 0.26, green: 0.52, blue: 0.85),
+                Color(red: 0.13, green: 0.24, blue: 0.46)
+            )
+        } else if day.symbol == "cloud.fill" {
+            colors = (
+                Color(red: 0.28, green: 0.33, blue: 0.40),
+                Color(red: 0.12, green: 0.15, blue: 0.20)
+            )
+        } else {
+            colors = (
+                Color(red: 0.30, green: 0.42, blue: 0.58),
+                Color(red: 0.13, green: 0.19, blue: 0.30)
+            )
+        }
+
+        return LinearGradient(
+            stops: [
+                .init(color: colors.top, location: 0.0),
+                .init(color: colors.middle, location: 0.45),
+                .init(color: colors.middle.opacity(0.72), location: 0.78),
+                .init(color: .black, location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
         )
+    }
+}
+
+struct DayScrubberBar: View {
+    let count: Int
+    let index: Int
+
+    private let trackHeight: CGFloat = 6
+    private let markerWidth: CGFloat = 22
+
+    var body: some View {
+        GeometryReader { geometry in
+            let availableWidth = geometry.size.width
+            let travelWidth = max(0, availableWidth - markerWidth)
+            let clampedCount = max(1, count)
+            let clampedIndex = min(max(0, index), clampedCount - 1)
+            let progress = Double(clampedIndex) / Double(max(1, clampedCount - 1))
+            let markerCenterX = travelWidth * progress + markerWidth / 2
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: trackHeight)
+
+                Capsule()
+                    .fill(clampedIndex == 0 ? Color.orange : Color.white.opacity(0.9))
+                    .frame(width: markerWidth, height: trackHeight)
+                    .position(x: markerCenterX, y: trackHeight / 2)
+            }
+            .frame(width: availableWidth, height: trackHeight)
+        }
+        .frame(height: trackHeight)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: index)
     }
 }
 
