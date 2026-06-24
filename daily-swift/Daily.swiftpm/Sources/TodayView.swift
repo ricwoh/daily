@@ -139,45 +139,52 @@ struct SectionHeader: View {
 struct WeatherFullBleedHeader: View {
     let day: WeatherDay
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
             Text(day.label.uppercased())
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.white.opacity(0.6))
-                .padding(.bottom, 6)
+                .font(.system(size: 14, weight: .semibold))
+                .tracking(1.5)
+                .foregroundColor(.white.opacity(0.85))
 
-            HStack(alignment: .top) {
-                Text("\(day.temp)°")
-                    .font(.system(size: 72, weight: .bold))
-                    .foregroundColor(.white)
-                Spacer()
-                Image(systemName: day.symbol)
-                    .font(.system(size: 60))
-                    .foregroundColor(.white.opacity(0.95))
-                    .symbolRenderingMode(.multicolor)
-                    .padding(.top, 8)
-            }
+            Spacer(minLength: 10)
+
+            // Mitte: großes Wettersymbol + Temperatur füllen die Fläche
+            Image(systemName: day.symbol)
+                .font(.system(size: 84))
+                .symbolRenderingMode(.multicolor)
+                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+
+            Text("\(day.temp)°")
+                .font(.system(size: 92, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.top, 6)
 
             Text(day.desc)
-                .font(.system(size: 15))
-                .foregroundColor(.white.opacity(0.78))
+                .font(.system(size: 18, weight: .medium))
+                .foregroundColor(.white.opacity(0.9))
+                .multilineTextAlignment(.center)
                 .padding(.top, 2)
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 14)
 
-            HStack(spacing: 9) {
+            // Outfit-Empfehlung als Pille unten
+            HStack(spacing: 8) {
                 Image(systemName: "tshirt.fill")
                     .font(.system(size: 14))
-                    .foregroundColor(.white.opacity(0.7))
                 Text(day.outfit)
-                    .font(.system(size: 14))
-                    .foregroundColor(.white.opacity(0.82))
-                Spacer()
+                    .font(.system(size: 14, weight: .medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
             }
-            .padding(.bottom, 28)
+            .foregroundColor(.white.opacity(0.95))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.14))
+            .clipShape(Capsule())
+            .padding(.bottom, 30)
         }
         .padding(.horizontal, 24)
-        .padding(.top, 64)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(.top, 54)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .background(weatherGradient(for: day))
     }
 
