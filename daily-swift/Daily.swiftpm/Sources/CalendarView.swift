@@ -19,10 +19,16 @@ struct CalendarView: View {
     @State private var addStartMinutes = 8 * 60
     @State private var selectedEvent: CalEvent?
     @State private var selectedEventID: UUID?
-    @State private var bodyDragEventID: UUID?
-    @State private var bodyDragTranslation: CGSize = .zero
-    @State private var activeDraft: CalEvent?
+    @State private var activeDrag: ActiveDrag?
     @State private var mode: CalMode = .week
+
+    private enum DragKind { case body, moveInDay, resizeTop, resizeBottom }
+    private struct ActiveDrag {
+        let id: UUID
+        let kind: DragKind
+        var translation: CGSize
+    }
+    private enum ResizeEdge { case top, bottom }
 
     private var minuteH: CGFloat { hourH / 60 }
     private var gridHeight: CGFloat { CGFloat(endOfDay - startOfDay) * minuteH }
@@ -113,9 +119,7 @@ struct CalendarView: View {
                         .onTapGesture { location in
                             if selectedEventID != nil {
                                 selectedEventID = nil
-                                activeDraft = nil
-                                bodyDragEventID = nil
-                                bodyDragTranslation = .zero
+                                activeDrag = nil
                                 return
                             }
                             let rawMin = Int(location.y / minuteH) + startOfDay
@@ -134,86 +138,135 @@ struct CalendarView: View {
 
     @ViewBuilder
     private func eventPill(_ ev: CalEvent, layout: EventLayout, columnWidth: CGFloat) -> some View {
-        let displayEvent = activeDraft?.id == ev.id ? activeDraft! : ev
         let isSelected = selectedEventID == ev.id
-        let isBodyDragging = bodyDragEventID == ev.id
         let columnGap: CGFloat = 3
         let usableWidth = max(10, columnWidth - 6)
         let totalGap = columnGap * CGFloat(max(0, layout.columnCount - 1))
         let pillWidth = max(10, (usableWidth - totalGap) / CGFloat(max(1, layout.columnCount)))
-        let pillHeight = max(16, CGFloat(displayEvent.durationMinutes) * minuteH - 4)
-        let baseCenterX = 3 + pillWidth / 2 + CGFloat(layout.columnIndex) * (pillWidth + columnGap)
-        let baseCenterY = CGFloat(displayEvent.startMinutes - startOfDay) * minuteH + 2 + pillHeight / 2
-        let isOverlapping = overlapsAnother(ev)
-        let dragX = isBodyDragging ? bodyDragTranslation.width : 0
-        let dragY = isBodyDragging ? bodyDragTranslation.height : 0
 
-        let pill = VStack(alignment: .leading, spacing: 2) {
-            Text(displayEvent.title).font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.white).lineLimit(1)
-            Text("\(displayEvent.startLabel)-\(displayEvent.endLabel)").font(.system(size: 9))
-                .foregroundColor(.white.opacity(0.82))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(6)
-        .frame(width: pillWidth, height: pillHeight, alignment: .topLeading)
-        .background(displayEvent.cat.color.opacity(isSelected ? 0.95 : (isOverlapping ? 0.55 : 0.9)))
-        .cornerRadius(7)
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(Color.white.opacity(isSelected ? 0.95 : (isOverlapping ? 0.5 : 0)), lineWidth: isSelected ? 2 : 1)
-        )
-        .overlay(alignment: .top) {
+        // Basis-Geometrie ohne Drag
+        let baseTop = CGFloat(ev.startMinutes - startOfDay) * minuteH + 2
+        let baseHeight = max(16, CGFloat(ev.durationMinutes) * minuteH - 4)
+        let baseCenterX = 3 + pillWidth / 2 + CGFloat(layout.columnIndex) * (pillWidth + columnGap)
+
+        // Live-Geometrie aus dem aktiven Drag — pixelgenau dem Finger folgend, kein Snapping
+        let drag = activeDrag?.id == ev.id ? activeDrag : nil
+        let off = liveOffsets(drag)
+        let liveHeight = max(16, baseHeight + off.height)
+        let liveCenterX = baseCenterX + off.x
+        let liveCenterY = baseTop + off.top + liveHeight / 2
+
+        let times = liveTimes(ev: ev, drag: drag)
+        let isOverlapping = overlapsAnother(ev)
+
+        let content = ZStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ev.title).font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white).lineLimit(1)
+                Text("\(timeLabel(times.start))-\(timeLabel(times.end))").font(.system(size: 9))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(6)
+            .frame(width: pillWidth, height: liveHeight, alignment: .topLeading)
+            .background(ev.cat.color.opacity(isSelected ? 0.98 : (isOverlapping ? 0.55 : 0.9)))
+            .cornerRadius(7)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.white.opacity(isSelected ? 1 : (isOverlapping ? 0.5 : 0)),
+                            lineWidth: isSelected ? 2 : 1)
+            )
+
             if isSelected {
-                grabHandle(width: 28, height: 10)
-                    .offset(y: -5)
-                    .gesture(resizeStartGesture(for: ev))
+                controlHandles(ev: ev, pillWidth: pillWidth, pillHeight: liveHeight)
             }
         }
-        .overlay(alignment: .bottom) {
-            if isSelected {
-                grabHandle(width: 28, height: 10)
-                    .offset(y: 5)
-                    .gesture(resizeEndGesture(for: ev))
-            }
-        }
-        .overlay(alignment: .trailing) {
-            if isSelected {
-                grabHandle(width: 10, height: 28)
-                    .offset(x: 5)
-                    .gesture(moveInDayGesture(for: ev))
-            }
-        }
-        .shadow(color: .black.opacity(isSelected || isBodyDragging ? 0.35 : 0), radius: isSelected || isBodyDragging ? 10 : 0, y: isSelected || isBodyDragging ? 5 : 0)
-        .scaleEffect(isSelected ? 1.03 : 1)
+        .frame(width: pillWidth, height: liveHeight)
+        .shadow(color: .black.opacity(isSelected ? 0.4 : 0), radius: isSelected ? 10 : 0, y: isSelected ? 5 : 0)
+        .scaleEffect(isSelected ? 1.02 : 1)
         .contentShape(Rectangle())
-        .position(x: baseCenterX + dragX, y: baseCenterY + dragY)
+        .position(x: liveCenterX, y: liveCenterY)
         .zIndex(isSelected ? 200 : (isOverlapping ? 2 : 1))
         .onTapGesture {
-            activeDraft = nil
-            if selectedEventID != nil, selectedEventID != ev.id {
-                selectedEventID = ev.id
-                bodyDragEventID = nil
-                bodyDragTranslation = .zero
-                return
+            if selectedEventID == ev.id {
+                selectedEventID = nil            // ausgewählt -> Tap beendet die Auswahl
+            } else if selectedEventID != nil {
+                selectedEventID = ev.id           // andere Auswahl -> auf diese wechseln
+            } else {
+                selectedEvent = ev                // nichts ausgewählt -> Editor öffnen
             }
-            selectedEventID = nil
-            selectedEvent = ev
         }
-        .onLongPressGesture(minimumDuration: 0.35) {
+        .onLongPressGesture(minimumDuration: 0.4) {
             selectedEventID = ev.id
-            activeDraft = nil
-            bodyDragEventID = nil
-            bodyDragTranslation = .zero
+            activeDrag = nil
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
         }
 
+        // Body-Drag (Tag wechseln) nur im ausgewählten Zustand — sonst keine Drag-Geste,
+        // damit der ScrollView normal scrollt und nichts ruckelt.
         if isSelected {
-            pill.gesture(bodyMoveGesture(for: ev, columnWidth: columnWidth))
+            content.gesture(bodyDrag(ev, columnWidth: columnWidth))
         } else {
-            pill
+            content
         }
+    }
+
+    // Drei sichtbare Regler: oben = Startzeit, unten = Endzeit, rechts = ganze Kachel im Tag
+    private func controlHandles(ev: CalEvent, pillWidth: CGFloat, pillHeight: CGFloat) -> some View {
+        ZStack {
+            handleCircle(system: "arrow.up.and.down")
+                .position(x: pillWidth / 2, y: 0)
+                .gesture(resizeDrag(ev, edge: .top))
+            handleCircle(system: "arrow.up.and.down")
+                .position(x: pillWidth / 2, y: pillHeight)
+                .gesture(resizeDrag(ev, edge: .bottom))
+            handleCircle(system: "arrow.up.and.down.and.arrow.left.and.right")
+                .position(x: pillWidth, y: pillHeight / 2)
+                .gesture(moveInDayDrag(ev))
+        }
+        .frame(width: pillWidth, height: pillHeight)
+    }
+
+    private func handleCircle(system: String) -> some View {
+        Image(systemName: system)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(.black.opacity(0.72))
+            .frame(width: 26, height: 26)
+            .background(Color.white)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(Color.black.opacity(0.15), lineWidth: 1))
+            .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+    }
+
+    private func liveOffsets(_ drag: ActiveDrag?) -> (x: CGFloat, top: CGFloat, height: CGFloat) {
+        guard let d = drag else { return (0, 0, 0) }
+        switch d.kind {
+        case .body:         return (d.translation.width, d.translation.height, 0)
+        case .moveInDay:    return (0, d.translation.height, 0)
+        case .resizeTop:    return (0, d.translation.height, -d.translation.height)
+        case .resizeBottom: return (0, 0, d.translation.height)
+        }
+    }
+
+    private func liveTimes(ev: CalEvent, drag: ActiveDrag?) -> (start: Int, end: Int) {
+        guard let d = drag else { return (ev.startMinutes, ev.endMinutes) }
+        let deltaMin = Int((d.translation.height / minuteH).rounded())
+        switch d.kind {
+        case .body, .moveInDay:
+            let s = clampedStart(ev.startMinutes + deltaMin, duration: ev.durationMinutes)
+            return (s, s + ev.durationMinutes)
+        case .resizeTop:
+            let s = max(startOfDay, min(ev.endMinutes - 15, ev.startMinutes + deltaMin))
+            return (s, ev.endMinutes)
+        case .resizeBottom:
+            let e = max(ev.startMinutes + 15, min(endOfDay, ev.endMinutes + deltaMin))
+            return (ev.startMinutes, e)
+        }
+    }
+
+    private func timeLabel(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
     }
 
     private func layoutEvents(for day: Int) -> [EventLayout] {
@@ -267,92 +320,59 @@ struct CalendarView: View {
         return result
     }
 
-    private func grabHandle(width: CGFloat, height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: min(width, height) / 2)
-            .fill(Color.white.opacity(0.75))
-            .frame(width: width, height: height)
-            .overlay(
-                RoundedRectangle(cornerRadius: min(width, height) / 2)
-                    .stroke(Color.black.opacity(0.16), lineWidth: 1)
-            )
-    }
-
-    private func resizeStartGesture(for ev: CalEvent) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+    // Oberer/unterer Regler: dehnt jeweils nur EIN Ende (nicht gespiegelt). Erst beim
+    // Loslassen wird auf 15 min gesnappt und gespeichert -> flüssiges Ziehen.
+    private func resizeDrag(_ ev: CalEvent, edge: ResizeEdge) -> some Gesture {
+        DragGesture(minimumDistance: 1)
             .onChanged { value in
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
-                var draft = ev
-                draft.startMinutes = max(startOfDay, min(ev.endMinutes - 15, ev.startMinutes + minuteDelta))
-                draft.durationMinutes = ev.endMinutes - draft.startMinutes
-                activeDraft = draft
+                activeDrag = ActiveDrag(id: ev.id,
+                                        kind: edge == .top ? .resizeTop : .resizeBottom,
+                                        translation: value.translation)
             }
             .onEnded { value in
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
+                let deltaMin = snappedMinuteDelta(value.translation.height)
                 var updated = ev
-                updated.startMinutes = max(startOfDay, min(ev.endMinutes - 15, ev.startMinutes + minuteDelta))
-                updated.durationMinutes = ev.endMinutes - updated.startMinutes
-                store.updateCalendarEvent(updated)
-                activeDraft = nil
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-    }
-
-    private func resizeEndGesture(for ev: CalEvent) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
-                var draft = ev
-                let newEnd = max(ev.startMinutes + 15, min(endOfDay, ev.endMinutes + minuteDelta))
-                draft.durationMinutes = newEnd - ev.startMinutes
-                activeDraft = draft
-            }
-            .onEnded { value in
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
-                var updated = ev
-                let newEnd = max(ev.startMinutes + 15, min(endOfDay, ev.endMinutes + minuteDelta))
-                updated.durationMinutes = newEnd - ev.startMinutes
-                store.updateCalendarEvent(updated)
-                activeDraft = nil
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-    }
-
-    private func moveInDayGesture(for ev: CalEvent) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
-                var draft = ev
-                draft.startMinutes = clampedStart(ev.startMinutes + minuteDelta, duration: ev.durationMinutes)
-                activeDraft = draft
-            }
-            .onEnded { value in
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
-                let newStart = clampedStart(ev.startMinutes + minuteDelta, duration: ev.durationMinutes)
-                store.moveEvent(ev, toDay: ev.day, startMinutes: newStart)
-                activeDraft = nil
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-    }
-
-    private func bodyMoveGesture(for ev: CalEvent, columnWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                bodyDragEventID = ev.id
-                bodyDragTranslation = value.translation
-            }
-            .onEnded { value in
-                let moved = abs(value.translation.width) > 6 || abs(value.translation.height) > 6
-                guard moved else {
-                    bodyDragEventID = nil
-                    bodyDragTranslation = .zero
-                    return
+                if edge == .top {
+                    let newStart = max(startOfDay, min(ev.endMinutes - 15, ev.startMinutes + deltaMin))
+                    updated.startMinutes = newStart
+                    updated.durationMinutes = ev.endMinutes - newStart
+                } else {
+                    let newEnd = max(ev.startMinutes + 15, min(endOfDay, ev.endMinutes + deltaMin))
+                    updated.durationMinutes = newEnd - ev.startMinutes
                 }
-                let minuteDelta = snappedMinuteDelta(value.translation.height)
+                store.updateCalendarEvent(updated)
+                activeDrag = nil
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+    }
+
+    // Rechter Regler: verschiebt die ganze Kachel, aber nur im selben Tag.
+    private func moveInDayDrag(_ ev: CalEvent) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                activeDrag = ActiveDrag(id: ev.id, kind: .moveInDay, translation: value.translation)
+            }
+            .onEnded { value in
+                let deltaMin = snappedMinuteDelta(value.translation.height)
+                let newStart = clampedStart(ev.startMinutes + deltaMin, duration: ev.durationMinutes)
+                store.moveEvent(ev, toDay: ev.day, startMinutes: newStart)
+                activeDrag = nil
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+    }
+
+    // Kachel-Body ziehen: über Wochentage hinweg verschieben.
+    private func bodyDrag(_ ev: CalEvent, columnWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { value in
+                activeDrag = ActiveDrag(id: ev.id, kind: .body, translation: value.translation)
+            }
+            .onEnded { value in
+                let deltaMin = snappedMinuteDelta(value.translation.height)
                 let dayDelta = columnWidth > 0 ? Int((value.translation.width / columnWidth).rounded()) : 0
-                let newStart = clampedStart(ev.startMinutes + minuteDelta, duration: ev.durationMinutes)
+                let newStart = clampedStart(ev.startMinutes + deltaMin, duration: ev.durationMinutes)
                 store.moveEvent(ev, toDay: ev.day + dayDelta, startMinutes: newStart)
-                bodyDragEventID = nil
-                bodyDragTranslation = .zero
+                activeDrag = nil
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
     }
