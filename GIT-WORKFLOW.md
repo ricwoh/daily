@@ -100,3 +100,87 @@ Branches nutzen wir damit wir gleichzeitig arbeiten können, ohne uns in die Que
 3. Beim ersten Push fragt Working Copy ob es den Branch auf GitHub anlegen soll → Ja
 
 **Branch-Namen:** Nur Kleinbuchstaben, Zahlen, `-` und `/`. Kein Leerzeichen, keine Umlaute.
+
+---
+
+## GitHub richtig nutzen: Issues, Pull Requests & Projects
+
+Bisher nutzen wir GitHub nur als Cloud-Speicher. GitHub kann aber deutlich
+mehr: Aufgabenverwaltung, Qualitätskontrolle und Diskussion direkt am Code.
+Wir bauen das in drei Stufen aus — jede Stufe funktioniert für sich, die
+nächste kommt erst, wenn die vorherige sitzt.
+
+### Stufe 1: Issues als Aufgabenliste (ab sofort)
+
+Ein **Issue** ist eine Aufgabe, ein Bug oder eine Idee — mit Titel,
+Beschreibung und Diskussions-Thread. Issues ersetzen verstreute
+To-Do-Listen in Markdown-Dateien.
+
+- **Ein Issue = eine Sache.** „Persistenz einbauen" ist ein Issue,
+  „App fertig machen" nicht.
+- **Labels** zum Sortieren: `feature`, `bug`, `idee`, `frage`.
+  (Einmalig unter *Issues → Labels* anlegen.)
+- **In Commits verlinken:** Schreibt man `#12` in eine Commit-Nachricht,
+  verlinkt GitHub den Commit automatisch mit Issue 12. Schreibt man
+  `Fixes #12`, wird das Issue beim Merge auf main **automatisch geschlossen**.
+- **Vom iPad/iPhone:** Die offizielle **GitHub-App** installieren — Issues
+  anlegen, kommentieren und abhaken geht damit unterwegs in Sekunden.
+- Bestehende Punkte aus `IDEEN.md` und `STATUS.md` („Noch offen") nach und
+  nach als Issues erfassen.
+
+### Stufe 2: Pull Requests statt Direkt-Push auf main
+
+Ein **Pull Request (PR)** ist die Bitte „nimm meinen Branch in main auf" —
+mit Ansicht aller Änderungen, Kommentaren und automatischen Checks.
+
+Der Ablauf:
+1. Feature auf eigenem Branch bauen (wie im Branch-Workflow oben)
+2. Auf GitHub **Pull Request** öffnen (Branch → main)
+3. Die **CI läuft automatisch** (siehe unten) — grüner Haken = Code baut
+4. Review: Der andere schaut drüber, kommentiert bei Bedarf **direkt an
+   der Code-Zeile**
+5. **Merge** per Knopfdruck, Branch danach löschen
+
+Vorteile: main bleibt immer lauffähig, jede Änderung ist dokumentiert und
+diskutierbar, und die CI fängt Fehler ab, bevor sie auf dem iPad landen.
+
+### Stufe 3: Project-Board (wenn genug Issues da sind)
+
+**GitHub Projects** ist ein Kanban-Board über den Issues:
+Spalten wie *Ideen · Geplant · In Arbeit · Fertig*, Issues per Drag & Drop
+verschieben. Lohnt sich, sobald ~10+ Issues offen sind und man den
+Überblick über „was kommt als Nächstes" braucht.
+Anlegen: Repo → Tab *Projects* → *New project* → Vorlage „Board".
+
+### Kommentare & Erwähnungen
+
+- **`@ricwoh`** in einem Issue/PR-Kommentar erwähnen → GitHub schickt eine
+  Benachrichtigung (Push über die GitHub-App). So holt man jemanden gezielt
+  in eine Diskussion.
+- Kommentare in PRs können **an einer konkreten Zeile** hängen — ideal für
+  „warum ist das hier so?"-Fragen am Code.
+- **Claude einbinden:** Claude-Sessions (claude.ai/code) können direkt auf
+  Issues und PRs zugreifen — z. B. „schau dir Issue #12 an und bau das".
+  Optional lässt sich die **Claude GitHub App** installieren, dann startet
+  ein `@claude`-Kommentar in einem Issue/PR direkt eine Claude-Aufgabe.
+
+### Die CI (automatische Checks)
+
+`.github/workflows/swift.yml` läuft auf GitHubs Servern:
+
+| Wann | Was | Wo |
+|---|---|---|
+| Jeder Push (alle Branches) | Syntax-Check aller Swift-Dateien | Linux (kostenlos schnell) |
+| Pull Request auf main | Voller iOS-Build | macOS (teurer, deshalb nur bei PRs) |
+
+Ergebnis erscheint als ✅/❌ am Commit bzw. im PR. Rot heißt: erst fixen,
+dann mergen.
+
+### Rollenverteilung der Dokumente
+
+| Ort | Zweck |
+|---|---|
+| **GitHub Issues** | Einzelne Aufgaben, Bugs, Ideen — alles Abarbeitbare |
+| **STATUS.md** | Tagebuch + Gesamtstand: was ist passiert, wo stehen wir |
+| **KONZEPT.md** | Source of Truth für die App-Vision |
+| **IDEEN.md** | Rohes Brainstorming — Reifes wandert in Issues |

@@ -1,6 +1,6 @@
 # Daily – Status
 
-**Stand: 2026-05-20 (Discovery-Phase)**
+**Stand: 2026-07-07 (Swift-Phase, Multi-File-App auf dem iPad)**
 
 ## Was schon klar ist
 - Vision steht (siehe ZIEL.md)
@@ -107,7 +107,39 @@ Morgen: Konzept-Inhalt direkt im Prompt mitschicken statt File-Path.
 - Noch nicht: Persistenz (Daten weg beim Neustart, Absicht), Detail-Editoren (Tap auf Aufgabe/Notiz öffnet noch nichts), Drag/Resize der Blöcke, echte Voice-Eingabe.
 - Workflow bewährt: Datei-Inhalt ins Playground kopieren → ▶ → bei Fehler Screenshot (landet via Sync in daily-swift/).
 
+## Multi-File-Umbau + Aufräumen (2026-06-21 bis 2026-06-23)
+- **App von Single-File auf Multi-File-Struktur umgebaut** mit Feature-Ausbau:
+  `daily-swift/Daily.swiftpm/Sources/` mit 10 Dateien (~1.500 Zeilen):
+  DailyApp, RootView, TodayView, TasksView, NotesView, CalendarView,
+  QuickCapture, Models, Store, Theme.
+- Repo aufgeräumt: alte Single-File-Version, Specs, Web-Mockups und
+  App-Screenshots entfernt — der Swift-Code ist jetzt die einzige Quelle.
+- App-Icon auf Sonne geändert.
+- GIT-WORKFLOW.md um Git-Konzepte und Branch-Workflow erweitert.
+
+## Stand 2026-07-07
+- **GitHub-Actions-CI eingerichtet** (`.github/workflows/swift.yml`):
+  Syntax-Check auf Linux bei jedem Push, voller iOS-Build auf macOS bei
+  Pull Requests auf main. (Ursprüngliche Template-Version wäre fehlgeschlagen —
+  `swift build` im Repo-Root, wo kein Package liegt; repariert.)
+- GIT-WORKFLOW.md um Abschnitt **"GitHub richtig nutzen"** erweitert:
+  3-Stufen-Plan für Issues, Pull Requests und Project-Board.
+- PLAN.md (7-Tage-MVP-Sprint) ist durch die tatsächliche Strategie
+  (Web-First → Swift-Portierung, kein Sprint) überholt — Aufgabenplanung
+  läuft künftig über GitHub Issues.
+
+## Nächste Schritte
+1. **Persistenz** — der Store ist noch komplett in-memory, Daten sind nach
+   App-Neustart weg. Wichtigster nächster Schritt (JSON-Datei im
+   Documents-Ordner oder SwiftData).
+2. GitHub-Issues anlegen: offene Punkte aus IDEEN.md und dieser Datei als
+   Issues erfassen (siehe GIT-WORKFLOW.md, Stufe 1).
+3. Weiter offen: Detail-Editoren, Drag/Resize der Tagesplan-Blöcke, echte
+   Voice-Eingabe, Routine-Editor, Abweichungs-Eingabe.
+4. Entscheidungen: Wetter-API (Apple WeatherKit vs. Open-Meteo), KI-Backend
+   (OpenAI / Claude / on-device).
+
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
-- 7-Tage MVP-Sprint ist ambitioniert, MVP klein halten
 - Daten bleiben lokal (Privacy-First)
+- Entwicklung/Test direkt auf dem iPad (Swift Playgrounds + Working Copy), kein Xcode nötig
