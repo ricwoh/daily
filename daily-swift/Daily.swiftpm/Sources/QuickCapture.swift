@@ -10,6 +10,15 @@ final class SpeechManager: ObservableObject {
     @Published var transcript = ""
     @Published var isRecording = false
     @Published var authorized = false
+    @Published var micAuthorized = false
+    @Published var level: CGFloat = 0
+    @Published var errorMessage: String?
+
+    // Diagnose-Felder (für das Status-Panel im Sheet)
+    @Published var engineRunning = false
+    @Published var recognizerAvailable = false
+    @Published var didReceiveAudio = false
+    @Published var lastRecognitionEvent = "—"
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -17,57 +26,16 @@ final class SpeechManager: ObservableObject {
     private let engine = AVAudioEngine()
     private var hasInputTap = false
     private var wantsRecording = false
+    private var receivedAudioFrames = false
 
     func requestAuth() {
-        requestAuth(startAfterAuthorization: false)
+        requestSpeechAuth(startAfterAuthorization: false)
     }
 
     func start() {
         wantsRecording = true
         guard !isRecording else { return }
-        guard authorized else {
-            requestAuth(startAfterAuthorization: true)
-            return
-        }
-        guard let recognizer, recognizer.isAvailable else { return }
-
-        finishRecording(cancelTask: true, markStopped: false)
-        transcript = ""
-
-        let audioSession = AVAudioSession.sharedInstance()
-        do {
-            try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-
-            let inputNode = engine.inputNode
-            let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
-            recognitionRequest.shouldReportPartialResults = true
-            request = recognitionRequest
-
-            let recordingFormat = inputNode.outputFormat(forBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak recognitionRequest] buffer, _ in
-                recognitionRequest?.append(buffer)
-            }
-            hasInputTap = true
-
-            engine.prepare()
-            try engine.start()
-            isRecording = true
-
-            task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if let result {
-                        self.transcript = result.bestTranscription.formattedString
-                    }
-                    if error != nil || result?.isFinal == true {
-                        self.finishRecording(cancelTask: false)
-                    }
-                }
-            }
-        } catch {
-            finishRecording(cancelTask: true)
-        }
+        ensureSpeechAuthorization(startAfterAuthorization: true)
     }
 
     func stop() {
@@ -75,14 +43,165 @@ final class SpeechManager: ObservableObject {
         finishRecording(cancelTask: true)
     }
 
-    private func requestAuth(startAfterAuthorization: Bool) {
+    private func ensureSpeechAuthorization(startAfterAuthorization: Bool) {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            requestSpeechAuth(startAfterAuthorization: startAfterAuthorization)
+            return
+        }
+
+        authorized = true
+        ensureMicrophoneAuthorization(startAfterAuthorization: startAfterAuthorization)
+    }
+
+    private func ensureMicrophoneAuthorization(startAfterAuthorization: Bool) {
+        switch AVAudioSession.sharedInstance().recordPermission {
+        case .granted:
+            micAuthorized = true
+            errorMessage = nil
+            if startAfterAuthorization && wantsRecording {
+                beginRecording()
+            }
+        case .denied:
+            micAuthorized = false
+            errorMessage = "Bitte Mikrofon in den Einstellungen erlauben."
+            level = 0
+        case .undetermined:
+            AVAudioApplication.requestRecordPermission { [weak self] granted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.micAuthorized = granted
+                    if granted {
+                        self.errorMessage = nil
+                        if startAfterAuthorization && self.wantsRecording {
+                            self.beginRecording()
+                        }
+                    } else {
+                        self.errorMessage = "Bitte Mikrofon in den Einstellungen erlauben."
+                        self.level = 0
+                    }
+                }
+            }
+        @unknown default:
+            micAuthorized = false
+            errorMessage = "Mikrofon-Berechtigung konnte nicht geprüft werden."
+            level = 0
+        }
+    }
+
+    private func beginRecording() {
+        guard authorized && micAuthorized else {
+            ensureSpeechAuthorization(startAfterAuthorization: true)
+            return
+        }
+        recognizerAvailable = recognizer?.isAvailable ?? false
+        guard let recognizer, recognizer.isAvailable else {
+            errorMessage = "Spracherkennung für Deutsch ist gerade nicht verfügbar."
+            level = 0
+            return
+        }
+
+        finishRecording(cancelTask: true, markStopped: false)
+        transcript = ""
+        errorMessage = nil
+        receivedAudioFrames = false
+        didReceiveAudio = false
+        lastRecognitionEvent = "gestartet"
+
+        let audioSession = AVAudioSession.sharedInstance()
+        do {
+            // .default statt .measurement: zuverlässigeres Mikrofon-Routing auf dem iPad
+            try audioSession.setCategory(.record, mode: .default, options: [.duckOthers])
+            try audioSession.setActive(true)
+
+            let inputNode = engine.inputNode
+            let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
+            recognitionRequest.shouldReportPartialResults = true
+            request = recognitionRequest
+
+            let recordingFormat = inputNode.outputFormat(forBus: 0)
+            guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+                errorMessage = "Mikrofon liefert kein Signal — bitte Berechtigung prüfen."
+                finishRecording(cancelTask: true)
+                return
+            }
+
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self, weak recognitionRequest] buffer, _ in
+                recognitionRequest?.append(buffer)
+                let frames = Int(buffer.frameLength)
+                guard frames > 0 else { return }
+                Task { @MainActor in
+                    self?.receivedAudioFrames = true
+                    self?.didReceiveAudio = true
+                }
+                guard let channel = buffer.floatChannelData?[0] else { return }
+                var sum: Float = 0
+                for i in 0..<frames {
+                    let s = channel[i]
+                    sum += s * s
+                }
+                let rms = sqrt(sum / Float(frames))
+                let normalized = CGFloat(min(1, max(0, rms * 12)))
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.level = self.level * 0.6 + normalized * 0.4
+                }
+            }
+            hasInputTap = true
+
+            engine.prepare()
+            try engine.start()
+            isRecording = true
+            engineRunning = engine.isRunning
+            startAudioWatchdog()
+
+            task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let result {
+                        self.transcript = result.bestTranscription.formattedString
+                        self.lastRecognitionEvent = "Text: \(result.bestTranscription.formattedString.isEmpty ? "(leer)" : "ok")"
+                    }
+                    if let error {
+                        self.lastRecognitionEvent = "Fehler: \(error.localizedDescription)"
+                    }
+                    if error != nil || result?.isFinal == true {
+                        if error != nil {
+                            self.errorMessage = "Spracherkennung-Fehler: \(error?.localizedDescription ?? "unbekannt")"
+                        }
+                        self.finishRecording(cancelTask: false)
+                    }
+                }
+            }
+        } catch {
+            errorMessage = "Aufnahme konnte nicht gestartet werden: \(error.localizedDescription)"
+            finishRecording(cancelTask: true)
+        }
+    }
+
+    private func requestSpeechAuth(startAfterAuthorization: Bool) {
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             Task { @MainActor in
                 guard let self else { return }
                 self.authorized = (status == .authorized)
-                if self.authorized && startAfterAuthorization && self.wantsRecording {
-                    self.start()
+                if self.authorized {
+                    self.errorMessage = nil
+                    if startAfterAuthorization && self.wantsRecording {
+                        self.ensureMicrophoneAuthorization(startAfterAuthorization: true)
+                    }
+                } else {
+                    self.errorMessage = "Bitte Spracherkennung in den Einstellungen erlauben."
+                    self.level = 0
                 }
+            }
+        }
+    }
+
+    private func startAudioWatchdog() {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await MainActor.run {
+                guard let self, self.isRecording, !self.receivedAudioFrames else { return }
+                self.errorMessage = "Kein Mikrofonsignal empfangen. Bitte Mikrofon-Berechtigung für Daily prüfen."
             }
         }
     }
@@ -105,6 +224,9 @@ final class SpeechManager: ObservableObject {
         }
         task = nil
         isRecording = false
+        engineRunning = false
+        level = 0
+        receivedAudioFrames = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
@@ -129,11 +251,38 @@ struct QuickCaptureSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let error = speech.errorMessage {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                            .font(.system(size: 13))
+                    }
+                }
                 if speech.isRecording {
                     Section {
-                        VoiceWaveView()
+                        VoiceWaveView(level: speech.level)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
+                    }
+                }
+                Section("Diagnose (Mikrofon)") {
+                    diagRow("Spracherkennung erlaubt", speech.authorized)
+                    diagRow("Mikrofon erlaubt", speech.micAuthorized)
+                    diagRow("Recognizer verfügbar", speech.recognizerAvailable)
+                    diagRow("Audio-Engine läuft", speech.engineRunning)
+                    diagRow("Mikrofon-Signal kommt an", speech.didReceiveAudio)
+                    HStack {
+                        Text("Pegel").font(.system(size: 13))
+                        Spacer()
+                        Text(String(format: "%.2f", speech.level))
+                            .font(.system(size: 13, design: .monospaced)).foregroundColor(.text2)
+                    }
+                    HStack {
+                        Text("Erkennung").font(.system(size: 13))
+                        Spacer()
+                        Text(speech.lastRecognitionEvent)
+                            .font(.system(size: 12)).foregroundColor(.text2)
+                            .lineLimit(1)
                     }
                 }
                 Section("Was hast du auf dem Herzen?") {
@@ -180,7 +329,6 @@ struct QuickCaptureSheet: View {
         .onAppear {
             // TODO: echte Klassifizierung
             type = .note
-            speech.requestAuth()
             speech.start()
         }
         .onDisappear {
@@ -195,6 +343,16 @@ struct QuickCaptureSheet: View {
             if focused {
                 speech.stop()
             }
+        }
+    }
+
+    private func diagRow(_ label: String, _ ok: Bool) -> some View {
+        HStack {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundColor(ok ? .green : .red)
+                .font(.system(size: 14))
+            Text(label).font(.system(size: 13))
+            Spacer()
         }
     }
 
@@ -220,25 +378,21 @@ struct QuickCaptureSheet: View {
 }
 
 struct VoiceWaveView: View {
-    @State private var animate = false
-    private let heights: [CGFloat] = [12, 22, 34, 26, 42, 28, 36, 20, 14]
+    var level: CGFloat
+    private let barCount = 9
+    private let baseHeights: [CGFloat] = [12, 22, 34, 26, 42, 28, 36, 20, 14]
 
     var body: some View {
         HStack(spacing: 5) {
-            ForEach(heights.indices, id: \.self) { idx in
+            ForEach(0..<barCount, id: \.self) { idx in
+                let factor = 0.35 + level * 1.1
+                let h = max(6, baseHeights[idx] * factor)
                 RoundedRectangle(cornerRadius: 3)
                     .fill(Color.accent)
-                    .frame(width: 5, height: animate ? heights[idx] : max(8, heights[idx] * 0.45))
-                    .animation(
-                        .easeInOut(duration: 0.58)
-                        .repeatForever(autoreverses: true)
-                        .delay(Double(idx) * 0.06),
-                        value: animate
-                    )
+                    .frame(width: 5, height: h)
+                    .animation(.easeOut(duration: 0.12), value: level)
             }
         }
         .frame(height: 48)
-        .onAppear { animate = true }
-        .onDisappear { animate = false }
     }
 }

@@ -29,6 +29,10 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
+            ],
+            capabilities: [
+                .microphone(purposeString: "Daily nutzt das Mikrofon, um deine Spracheingaben aufzunehmen."),
+                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um.")
             ]
         )
     ],

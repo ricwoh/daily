@@ -7,7 +7,6 @@ struct TodayView: View {
     @EnvironmentObject var store: Store
     @State private var weatherIndex = 0
     @State private var showMic = false
-    @StateObject private var backgroundSpeech = SpeechManager()
 
     var body: some View {
         NavigationStack {
@@ -56,47 +55,16 @@ struct TodayView: View {
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundColor(.bg)
                         .frame(width: 60, height: 60)
-                        .background(backgroundSpeech.isRecording ? Color.red : Color.accent)
+                        .background(Color.accent)
                         .clipShape(Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(Color.red.opacity(backgroundSpeech.isRecording ? 0.45 : 0), lineWidth: 8)
-                                .scaleEffect(backgroundSpeech.isRecording ? 1.25 : 1.0)
-                                .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true),
-                                           value: backgroundSpeech.isRecording)
-                        )
-                        .shadow(color: (backgroundSpeech.isRecording ? Color.red : Color.accent).opacity(0.4), radius: 12, y: 4)
-                }
-                .onLongPressGesture(minimumDuration: 0.2, maximumDistance: 40) {
-                } onPressingChanged: { pressing in
-                    if pressing {
-                        startBackgroundCapture()
-                    } else {
-                        finishBackgroundCapture()
-                    }
+                        .shadow(color: Color.accent.opacity(0.4), radius: 12, y: 4)
                 }
                 .padding(.bottom, 20)
             }
             .navigationTitle("Heute")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showMic) { QuickCaptureSheet() }
-            .onAppear { backgroundSpeech.requestAuth() }
-            .onDisappear { backgroundSpeech.stop() }
         }
-    }
-
-    private func startBackgroundCapture() {
-        guard !backgroundSpeech.isRecording else { return }
-        backgroundSpeech.start()
-    }
-
-    private func finishBackgroundCapture() {
-        guard backgroundSpeech.isRecording || !backgroundSpeech.transcript.isEmpty else { return }
-        backgroundSpeech.stop()
-        let transcript = backgroundSpeech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !transcript.isEmpty else { return }
-        store.addNote(transcript, body: transcript)
-        haptic(.medium)
     }
 }
 
