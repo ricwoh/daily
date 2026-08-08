@@ -5,7 +5,7 @@ import UIKit
 
 struct CalendarView: View {
     @EnvironmentObject var store: Store
-    enum CalMode: String, CaseIterable { case week = "Woche", month = "Monat" }
+    enum CalMode: String, CaseIterable { case week = "Woche", month = "Monat", timebox = "Timebox" }
 
     private let days = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
     private let displayHours = Array(8...20)
@@ -59,6 +59,10 @@ struct CalendarView: View {
                             weekView
                         case .month:
                             MonthGridView { mode = .week }
+                        case .timebox:
+                            // Prototyp aus dem Figma-Export: eigenes Bediensystem,
+                            // eigene Demo-Termine, kein Zugriff auf den Store.
+                            TimeboxPrototypeView()
                         }
                     }
                 }
