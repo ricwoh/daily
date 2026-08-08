@@ -10,6 +10,3 @@ DerivedData/
 # Editor
 *.swp
 *~
-
-# Lokale Git-Worktrees
-/worktrees/
