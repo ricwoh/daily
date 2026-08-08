@@ -3,10 +3,13 @@
 
 # Swift Playgrounds / Xcode
 .build/
-xcuserdata/
+xcuserdata()
 *.xcuserstate
 DerivedData/
 
 # Editor
 *.swp
 *~
+
+# Lokale Git-Worktrees
+/worktrees/
