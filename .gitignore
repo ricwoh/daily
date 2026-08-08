@@ -3,7 +3,7 @@
 
 # Swift Playgrounds / Xcode
 .build/
-xcuserdata()
+xcuserdata/
 *.xcuserstate
 DerivedData/
 
