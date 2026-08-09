@@ -68,6 +68,7 @@ struct CalendarView: View {
                 }
             }
             .navigationTitle("Kalender")
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showAddEvent) {
                 AddEventSheet(day: addDay, startMinutes: addStartMinutes)
             }
