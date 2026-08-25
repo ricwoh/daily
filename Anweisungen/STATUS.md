@@ -1,6 +1,17 @@
 # Daily – Status
 
-**Stand: 2026-05-20 (Discovery-Phase)**
+**Stand: 2026-08-09 — Flutter-Skelett gebaut, Architektur-Fragen offen**
+
+## Session 2026-08-09
+- Flutter-Toolchain auf Arch Linux eingerichtet (fvm, Android Studio, Zed mit Dart-LSP)
+- Neuer Ordner `daily-flutter/` im Repo: reduziertes Grundgerüst (Provider-Store, 4 Tabs Heute/Kalender/Aufgaben/Notizen), bewusst KEIN 1:1-Port der komplexen Swift-Kalender-Drag&Drop-Logik — Rico will das Design ohnehin in Figma neu machen
+- Aktuell nur In-Memory, KEINE lokale Persistenz — Daten gehen beim Neustart verloren (Absicht für dieses Skelett)
+- Noch offen: Android SDK Setup (Android Studio Wizard), iPad-Test am Mac, `daily-flutter` noch nicht committed
+- Architektur-Ideen besprochen (Sync ohne Account nach Brave-Vorbild über Hetzner-Relay, KI-Backend via dünnem API-Vermittler, Per-OS-UI erst nach Redesign) — **noch keine finale Entscheidung**, nächste Session dazu
+- Android-Setup nachgezogen: `android-udev`-Paket installiert, User zu `adbusers`-Gruppe hinzugefügt, `ANDROID_HOME` in `.bashrc` gesetzt — SDK selbst ist komplett (Lizenz akzeptiert, platform-tools da)
+- **Offen: Testgerät Samsung Galaxy S8 wird von `adb` nicht erkannt.** USB-Kabel überträgt nachweislich Daten (KDE-MTP-Handshake kommt zustande, auch wenn er selbst mit Fehler abbricht — das ist Dolphin/Solid, nicht adb). Debugging-Autorisierung wurde mehrfach zurückgesetzt ("Autorisierungen widerrufen"), Popup erscheint aber nicht zuverlässig auf dem Handy. Nächste Schritte beim nächsten Versuch: (1) Handy komplett neu starten, (2) `adb devices` direkt nach Reboot+Einstecken prüfen bevor irgendein MTP-Popup dazwischenkommt, (3) falls weiter nichts: `adb tcpip` casehalber recherchieren oder alternative USB-Buchse/Hub am PC testen. Linux-Desktop-Test lief einwandfrei, das Android-Problem ist rein Hardware/Verbindungs-Ebene, kein Flutter-Problem.
+
+## Frühere Discovery-Phase (Stand 2026-05-20)
 
 ## Was schon klar ist
 - Vision steht (siehe ZIEL.md)
