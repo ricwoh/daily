@@ -1,6 +1,6 @@
 # Daily – Status
 
-**Stand: 2026-07-07 (Swift-Phase, Multi-File-App auf dem iPad)**
+**Stand: 2026-08-26 — Swift-Phase, Repo konsolidiert auf iOS-only**
 
 ## Was schon klar ist
 - Vision steht (siehe ZIEL.md)
@@ -128,16 +128,39 @@ Morgen: Konzept-Inhalt direkt im Prompt mitschicken statt File-Path.
   (Web-First → Swift-Portierung, kein Sprint) überholt — Aufgabenplanung
   läuft künftig über GitHub Issues.
 
+## Konsolidierung + Flutter-Aus (2026-08-26)
+- **Entscheidung: Daily wird ausschließlich nativ für iOS/iPadOS gebaut.**
+  Der Cross-Platform-Ausflug ist beendet — `daily-flutter/` wurde komplett aus
+  dem Repo entfernt (Code bleibt über die Git-Historie auffindbar).
+  Damit entfallen auch die offenen Android-Themen (Galaxy-S8-/adb-Problem,
+  Android-SDK-Setup) — sie sind für das Projekt nicht mehr relevant.
+- **Beide offenen Feature-Branches nach `main` gemergt:**
+  - `feature/wetter-hero` — Wetter-Hero-Header + Wochendashboard per Swipe (#4, #5)
+  - `feature/kalender-drag-drop` — Drag & Drop, Wochen-/Monatsansicht,
+    Timebox-Prototyp mit direkter Manipulation (#6)
+  - Merge-Konflikt in `TodayView.swift` bewusst zugunsten von main aufgelöst:
+    die Long-Press-Sprachaufnahme am Mic-Button bleibt draußen (war Ursache des
+    Gesten-Konflikts aus #7), der Wetter-Wochen-Swipe kam dazu.
+- **`main` ist ab jetzt wieder der einzige aktuelle Stand** — die gemergten
+  Feature-Branches sind lokal und auf GitHub gelöscht, ebenso der verwaiste
+  Cloud-Agent-Branch `cursor/setup-cloud-env-ad8f`.
+- **README.md angelegt** — Einstieg, Repo-Aufbau, wo welche Datei liegt.
+  Vorher hatte das Repo auf GitHub keine Startseite.
+
 ## Nächste Schritte
 1. **Persistenz** — der Store ist noch komplett in-memory, Daten sind nach
    App-Neustart weg. Wichtigster nächster Schritt (JSON-Datei im
    Documents-Ordner oder SwiftData).
-2. GitHub-Issues anlegen: offene Punkte aus IDEEN.md und dieser Datei als
-   Issues erfassen (siehe GIT-WORKFLOW.md, Stufe 1).
-3. Weiter offen: Detail-Editoren, Drag/Resize der Tagesplan-Blöcke, echte
-   Voice-Eingabe, Routine-Editor, Abweichungs-Eingabe.
+2. Die offenen GitHub-Issues abarbeiten: #2 (KI-Klassifizierung für
+   Voice-Capture), #4/#5 (Wetter — Teile sind mit dem Merge erledigt, Issues
+   prüfen und ggf. schließen), #6 (Kalender — dito), #7 (Spracheingabe/
+   Transkription funktioniert nicht).
+3. Weiter offen: Detail-Editoren, Routine-Editor, Abweichungs-Eingabe.
 4. Entscheidungen: Wetter-API (Apple WeatherKit vs. Open-Meteo), KI-Backend
    (OpenAI / Claude / on-device).
+5. **Zu besprechen:** Umfang des `Anweisungen/`-Ordners — die Dateien
+   überschneiden sich teils mit den GitHub-Issues. Klären, was dort bleibt
+   (Vision/Konzept/Tagebuch) und was nach GitHub wandert.
 
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
