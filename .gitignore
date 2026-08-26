@@ -10,3 +10,6 @@ DerivedData/
 # Editor
 *.swp
 *~
+
+# Figma-Make-Export (React-Boilerplate, nur lokale Referenz)
+Figma Timebox test/
