@@ -27,6 +27,9 @@ struct CapturedItem {
 
     @Guide(description: "Bei einem Termin Datum und Uhrzeit als 2026-09-04 13:00, sonst leerer Text")
     var when: String
+
+    @Guide(description: "Dauer eines Termins in Minuten, 60 wenn nichts gesagt wurde, sonst 0")
+    var durationMinutes: Int
 }
 
 @available(iOS 26.0, *)
@@ -79,24 +82,63 @@ enum SmartCapture {
     // MARK: Prompt
 
     private static func prompt(for text: String, now: Date) -> String {
-        let stamp = DateFormatter.promptStamp.string(from: now)
-        return """
+        """
         Du ordnest eine diktierte Notiz für einen Tagesplaner ein.
-        Jetzt ist \(stamp).
+        Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
+
+        \(calendarTable(now: now))
 
         Zerlege den Text in einzelne Absichten. Für jede Absicht:
         - kind: "aufgabe" wenn etwas zu erledigen ist,
-                "termin" wenn es eine Verabredung mit Zeitbezug ist,
+                "termin" wenn eine Uhrzeit, ein Tag oder eine Dauer genannt wird,
                 "notiz" wenn es nur festgehalten werden soll.
-        - title: kurzer Titel, ohne Füllwörter und ohne Einleitungen.
-        - when: nur bei einem Termin, als 2026-09-04 13:00. Sonst leer.
+        - title: worum es geht, mit allen wichtigen Angaben aus dem Text.
+                 Namen, Sorten und Orte gehören in den Titel.
+                 Weglassen: Einleitungen wie "Notiz an mich", "ich muss noch".
+        - when: nur bei einem Termin, als Datum aus der Liste oben plus Uhrzeit,
+                zum Beispiel 2026-09-04 13:00. Sonst leerer Text.
+        - durationMinutes: bei einem Termin die genannte Dauer in Minuten,
+                60 wenn keine genannt wurde. Sonst 0.
 
-        Der Text stammt aus Spracherkennung und kann Fehler enthalten.
-        Erfinde nichts dazu. Enthält er nur eine Absicht, gib genau einen
-        Eintrag zurück.
+        Wichtig:
+        - Nimm Datumsangaben ausschließlich aus der Liste oben.
+          Rechne selbst kein Datum aus und nimm nie eines aus der Vergangenheit.
+        - Der Text stammt aus Spracherkennung und kann Fehler enthalten.
+          Erfinde nichts dazu, lass Unverständliches lieber weg.
+        - Enthält der Text nur eine Absicht, gib genau einen Eintrag zurück.
+
+        Beispiel:
+        Eingabe: "Am Freitag bin ich mit Jacek um 17:45 bouldern ich muss noch
+        Eiscreme kaufen Vanille morgen schaue ich Fußball der geht ne Stunde"
+        Ergebnis: drei Einträge —
+        termin "Bouldern mit Jacek" am Freitag um 17:45, 60 Minuten;
+        aufgabe "Eiscreme kaufen, Vanille";
+        termin "Fußball schauen" morgen, 60 Minuten.
 
         Text: \(text)
         """
+    }
+
+    /// Kalender zum Nachschlagen. Ohne den rechnen kleine Modelle Wochentage
+    /// falsch aus — im Test wurde aus "am Freitag" ein Dienstag in der
+    /// Vergangenheit.
+    private static func calendarTable(now: Date) -> String {
+        let cal = Calendar.current
+        var lines = ["Diese Daten gelten:"]
+        for offset in 0...7 {
+            guard let day = cal.date(byAdding: .day, value: offset, to: now) else { continue }
+            let weekday = DateFormatter.promptWeekday.string(from: day)
+            let iso = DateFormatter.promptDay.string(from: day)
+            let label: String
+            switch offset {
+            case 0: label = "heute (\(weekday))"
+            case 1: label = "morgen (\(weekday))"
+            case 2: label = "übermorgen (\(weekday))"
+            default: label = weekday
+            }
+            lines.append("- \(label) = \(iso)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Umwandlung
@@ -107,7 +149,7 @@ enum SmartCapture {
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
 
-        let date = parseDate(item.when)
+        let date = validDate(parseDate(item.when), now: now)
         let type: CaptureType
         switch item.kind.lowercased() {
         case let k where k.hasPrefix("aufgabe"): type = .todo
@@ -122,10 +164,25 @@ enum SmartCapture {
         }
 
         return CaptureSuggestion(type: type, title: title, date: date,
-                                 durationHours: 1,
+                                 durationHours: hours(from: item.durationMinutes),
                                  whenLabel: whenLabel(for: date, now: now))
     }
     #endif
+
+    /// Das Modell verrechnet sich bei Wochentagen. Ein Termin, der vor heute
+    /// liegt, war nie gemeint — dann lieber gar kein Datum, als eines, das
+    /// den Eintrag im Kalender in der Vergangenheit vergräbt.
+    private static func validDate(_ date: Date?, now: Date) -> Date? {
+        guard let date else { return nil }
+        let cal = Calendar.current
+        return date < cal.startOfDay(for: now) ? nil : date
+    }
+
+    /// Die Dauer-Auswahl im Sheet geht in ganzen Stunden.
+    private static func hours(from minutes: Int) -> Int {
+        guard minutes > 0 else { return 1 }
+        return min(4, max(1, Int((Double(minutes) / 60).rounded())))
+    }
 
     private static func parseDate(_ raw: String) -> Date? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,6 +212,20 @@ private extension DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "de_DE")
         f.dateFormat = "EEEE, d. MMMM yyyy, HH:mm"
+        return f
+    }()
+
+    static let promptWeekday: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "EEEE"
+        return f
+    }()
+
+    static let promptDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
         return f
     }()
 
