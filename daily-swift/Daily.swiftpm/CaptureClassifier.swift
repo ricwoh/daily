@@ -141,6 +141,41 @@ enum CaptureClassifier {
                                  whenLabel: "flexibel")
     }
 
+    /// Löst eine Zeitangabe wie "morgen 13:30" oder "Freitag 17:45" auf.
+    /// Das Sprachmodell liefert die Angabe wörtlich, gerechnet wird hier —
+    /// kleine Modelle verrechnen sich bei Wochentagen zuverlässig.
+    static func date(from phrase: String,
+                     now: Date = Date(),
+                     calendar: Calendar = .current) -> Date? {
+        let words = tokenize(phrase.lowercased())
+        guard !words.isEmpty else { return nil }
+
+        var day = dayOffset(words: words, now: now, calendar: calendar)
+        let time = timeOfDay(words: words)
+        guard day != nil || time != nil else { return nil }
+
+        // "Freitag 17:45" kurz nach Mitternacht an einem Freitag meint heute,
+        // nicht in einer Woche. dayOffset schiebt einen genannten Wochentag
+        // sonst immer auf das nächste Vorkommen.
+        if day == 7, let time, namesTodaysWeekday(words, now: now, calendar: calendar) {
+            let todayAt = buildDate(dayOffset: 0, hour: time.hour, minute: time.minute,
+                                    now: now, calendar: calendar)
+            if todayAt > now { day = 0 }
+        }
+
+        return resolveDate(raw: phrase,
+                           dayOffset: day,
+                           hour: time?.hour ?? dayPartHour(words: words) ?? 9,
+                           minute: time?.minute ?? 0,
+                           now: now, calendar: calendar)
+    }
+
+    private static func namesTodaysWeekday(_ words: [String], now: Date,
+                                           calendar: Calendar) -> Bool {
+        let today = calendar.component(.weekday, from: now)
+        return words.contains { weekdays[$0] == today }
+    }
+
     // MARK: Bausteine
 
     /// Zerlegt in Wörter. Ziffern und Doppelpunkt bleiben zusammen, damit
@@ -201,6 +236,12 @@ enum CaptureClassifier {
                (0...23).contains(h), (0...59).contains(m) {
                 return (h, m)
             }
+        }
+
+        // "1330" — genau so liefert die Spracherkennung "dreizehn Uhr dreißig".
+        for word in words where word.count == 4 && Int(word) != nil {
+            let h = Int(word.prefix(2))!, m = Int(word.suffix(2))!
+            if (0...23).contains(h), (0...59).contains(m) { return (adjust(h), m) }
         }
 
         for (idx, word) in words.enumerated() {
