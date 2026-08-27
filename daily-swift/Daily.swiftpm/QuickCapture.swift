@@ -269,6 +269,15 @@ struct QuickCaptureSheet: View {
                             .padding(.vertical, 10)
                     }
                 }
+                if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Section("Wird angelegt als") {
+                        CapturePreviewRow(type: type,
+                                          title: text,
+                                          date: type == .event ? eventDate : nil,
+                                          durationHours: eventDuration,
+                                          whenLabel: suggestedWhen)
+                    }
+                }
                 Section("Diagnose (Mikrofon)") {
                     diagRow("Spracherkennung erlaubt", speech.authorized)
                     diagRow("Mikrofon erlaubt", speech.micAuthorized)
@@ -297,7 +306,15 @@ struct QuickCaptureSheet: View {
                 Section("Kategorie") {
                     Picker("Typ", selection: Binding(
                         get: { type },
-                        set: { type = $0; typeChosenManually = true }
+                        // SwiftUI schreibt beim Aufbauen der Ansicht den
+                        // aktuellen Wert einmal zurück. Nur eine echte
+                        // Änderung zählt als Handauswahl — sonst schaltet
+                        // sich die Automatik sofort selbst ab.
+                        set: { newValue in
+                            guard newValue != type else { return }
+                            type = newValue
+                            typeChosenManually = true
+                        }
                     )) {
                         ForEach(CaptureType.allCases, id: \.self) { t in
                             Text(t.rawValue).tag(t)
@@ -395,6 +412,68 @@ struct QuickCaptureSheet: View {
                          durationMinutes: eventDuration*60, title: trimmed, cat: .focus)
             )
         }
+    }
+}
+
+/// Zeigt beim Sprechen live, was aus der Eingabe wird — bevor gesichert wird.
+struct CapturePreviewRow: View {
+    let type: CaptureType
+    let title: String
+    let date: Date?
+    let durationHours: Int
+    let whenLabel: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 18))
+                .foregroundColor(.accent)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(type.rawValue.uppercased())
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.accent)
+                Text(title)
+                    .font(.system(size: 15))
+                    .lineLimit(2)
+                Text(detail)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.text2)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var symbol: String {
+        switch type {
+        case .todo:  return "checklist"
+        case .note:  return "note.text"
+        case .event: return "calendar"
+        }
+    }
+
+    private var detail: String {
+        switch type {
+        case .event:
+            guard let date else { return "Termin" }
+            return "\(Self.dateLabel(date)) · \(durationHours) h"
+        case .todo:  return whenLabel
+        case .note:  return "wird in den Notizen abgelegt"
+        }
+    }
+
+    static func dateLabel(_ date: Date) -> String {
+        let cal = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        if cal.isDateInToday(date) {
+            f.dateFormat = "'Heute,' HH:mm"
+        } else if cal.isDateInTomorrow(date) {
+            f.dateFormat = "'Morgen,' HH:mm"
+        } else {
+            f.dateFormat = "EEEE, d. MMM, HH:mm"
+        }
+        return f.string(from: date)
     }
 }
 

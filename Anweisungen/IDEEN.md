@@ -86,3 +86,38 @@ derselbe Eintrag auf beiden Geräten geändert wurde: neuere Version gewinnt,
 ältere bleibt als Kopie daneben stehen. Es geht nichts verloren.
 Ein kleines lokales KI-Modell (Apple Intelligence) könnte diese eine Stelle
 später übernehmen — braucht aber ein neues Gerät und lohnt vorerst nicht.
+
+## Schnellerfassung als kurzes Gespräch (Stand 2026-08-27)
+
+Rico beim Testen: Spracherkennung läuft zuverlässig, aber das Erfassen soll
+sich mehr wie ein Dialog anfühlen — Vorbild ChatGPT-Sprachmodus und Todoist.
+
+### Live-Vorschau — GEBAUT
+Beim Sprechen steht oben im Sheet, was daraus wird: Typ, Titel, Datum/Uhrzeit.
+Man sieht sofort "so wird's aussehen" und kann vor dem Sichern korrigieren.
+
+### Rückfrage bei echter Mehrdeutigkeit — Idee
+Nur wenn die App wirklich nicht entscheiden kann, eine kurze Auswahl anbieten
+statt still zu raten:
+- "nächsten Dienstag" → zwei Datumsvorschläge zum Antippen
+- schlecht verstandenes Wort → zwei, drei Alternativen ("Eier" / "Eyer" / …),
+  dazu die Alternativen, die die Spracherkennung ohnehin mitliefert
+  (`SFSpeechRecognitionResult.transcriptions` jenseits von `bestTranscription`)
+Wichtig laut Rico: Rückfragen nur, wenn sie **wirklich nötig** sind — nicht
+bei jedem Satz, sonst nervt es mehr als es hilft.
+
+### Gesprochene Rückmeldung — Idee
+Wenn das iPad ohnehin laut ist: die Rückfrage vorlesen lassen
+("Meinst du Eier?"), damit man freihändig antworten kann. Über `AVSpeechSynthesizer`,
+kostet nichts extra. **Muss abschaltbar sein** — als Schalter in den
+Einstellungen, Standard vermutlich aus.
+
+### Mehrere Einträge aus einem Redefluss — Idee
+Einmal alles reinsprechen, die App legt daraus mehrere Aufgaben, Termine und
+Notizen auf einmal an, statt nur einen Eintrag. Braucht ein Zerlegen des Textes
+in einzelne Absichten — dafür wäre ein kleines Sprachmodell tatsächlich der
+passendere Weg als feste Regeln.
+
+### Kurzbefehl von außerhalb der App — Idee für später
+Erfassen per iOS-Kurzbefehl, ohne die App zu öffnen. Dann aber ohne
+Live-Vorschau — deshalb soll der Weg in der App der bequemere bleiben.
