@@ -6,6 +6,9 @@
 xcuserdata/
 *.xcuserstate
 DerivedData/
+**/.swiftpm/playground/
+**/.swiftpm/playgrounds/
+**/.swiftpm/xcode/
 
 # Editor
 *.swp
