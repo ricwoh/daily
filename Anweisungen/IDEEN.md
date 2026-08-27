@@ -154,14 +154,22 @@ höchstens als Zugabe dazu, die sich einschaltet, wenn das Gerät sie hergibt �
 nie als Voraussetzung. Später ist ein kompletter Umstieg auf iOS 26 denkbar,
 aber erst wenn genug Geräte so weit sind.
 
-### Offen: Apple Intelligence als Zugabe
+### Apple Intelligence als Zugabe — GEBAUT (2026-08-27), Test steht aus
 `FoundationModels` (iOS 26, Apple-Intelligence-Gerät) wäre für das Zerlegen
 eines Redeflusses in Absichten deutlich besser als Regeln — genau der Fall,
 an dem die Regeln heute scheitern. Ricos iPad Air M2 könnte es.
-Zu klären, bevor sich das lohnt:
-- Lässt Swift Playgrounds `import FoundationModels` überhaupt zu?
-- Sauber als optionaler Pfad bauen: erkennen, ob das Gerät es kann, sonst
-  weiter mit den Regeln. Zwei Wege, die dasselbe Ergebnis liefern müssen.
+Umgesetzt in `SmartCapture.swift`, dreifach abgesichert, damit iOS 18 nicht
+bricht: `#if canImport(FoundationModels)` fängt alte SDKs, `@available(iOS 26)`
+alte Systeme, die `availability`-Prüfung abgeschaltete oder zu alte Geräte.
+Greift eines davon, liefert SmartCapture nil und die Regeln übernehmen.
+
+Ablauf im Sheet: Regeln antworten sofort, damit nie ein leeres Feld dasteht.
+Nach 0,9 s Pause schaut das Gerätemodell nochmal drüber und ersetzt das
+Ergebnis, falls es etwas liefert. Jede Textänderung verwirft die laufende
+Anfrage. Eine Fußzeile zeigt beim Testen, welcher Weg gegriffen hat.
+
+Noch offen: **Lässt Swift Playgrounds `import FoundationModels` zu?** Das ist
+die eigentliche Unbekannte — die CI baut mit Xcode, nicht mit Playgrounds.
 
 ### Was auch die besten Regeln nicht retten
 Im Test vom 2026-08-27 hieß "Dienstag" viermal "im Dienst" — die

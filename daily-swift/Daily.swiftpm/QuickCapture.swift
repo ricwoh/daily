@@ -237,6 +237,9 @@ struct QuickCaptureSheet: View {
     /// Was die App aus der Aufnahme herausgelesen hat — bei mehreren Sätzen
     /// auch mehrere Einträge.
     @State private var suggestions: [CaptureSuggestion] = []
+    /// Läuft, während das Gerätemodell die Eingabe nochmal anschaut.
+    @State private var smartTask: Task<Void, Never>?
+    @State private var usedSmartCapture = false
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -257,15 +260,19 @@ struct QuickCaptureSheet: View {
                     }
                 }
                 if suggestions.count == 1 {
-                    Section("Wird angelegt als") {
+                    Section {
                         CapturePreviewRow(type: type,
                                           title: suggestions[0].title,
                                           date: type == .event ? eventDate : nil,
                                           durationHours: eventDuration,
                                           whenLabel: suggestedWhen)
+                    } header: {
+                        Text("Wird angelegt als")
+                    } footer: {
+                        sourceHint
                     }
                 } else if suggestions.count > 1 {
-                    Section("Wird angelegt als \(suggestions.count) Einträge") {
+                    Section {
                         ForEach(suggestions) { item in
                             CapturePreviewRow(type: item.type,
                                               title: item.title,
@@ -273,6 +280,10 @@ struct QuickCaptureSheet: View {
                                               durationHours: item.durationHours,
                                               whenLabel: item.whenLabel)
                         }
+                    } header: {
+                        Text("Wird angelegt als \(suggestions.count) Einträge")
+                    } footer: {
+                        sourceHint
                     }
                 }
                 Section("Was hast du auf dem Herzen?") {
@@ -337,6 +348,7 @@ struct QuickCaptureSheet: View {
         }
         .onDisappear {
             speech.stop()
+            smartTask?.cancel()
         }
         .onChange(of: speech.transcript) { _, newValue in
             if !textFocused {
@@ -352,10 +364,33 @@ struct QuickCaptureSheet: View {
 
     /// Ordnet den Text automatisch als Aufgabe, Termin oder Notiz ein.
     /// Ein Fingertipp auf die Kategorie gewinnt immer gegen den Vorschlag.
+    /// Verrät beim Testen, welcher Weg das Ergebnis geliefert hat.
+    @ViewBuilder private var sourceHint: some View {
+        if usedSmartCapture {
+            Label("Von Apple Intelligence auf dem Gerät geordnet",
+                  systemImage: "sparkles")
+                .font(.system(size: 11.5))
+        } else if SmartCapture.isAvailable {
+            Text("Nach Regeln geordnet · Apple Intelligence schaut gleich nochmal drüber")
+                .font(.system(size: 11.5))
+        } else {
+            Text("Nach Regeln geordnet")
+                .font(.system(size: 11.5))
+        }
+    }
+
     private func applySuggestion(for input: String) {
+        // Die Regeln antworten sofort — es soll nie ein leeres Feld stehen,
+        // während das Modell nachdenkt.
         suggestions = CaptureClassifier.classifyAll(input)
-        // Nur bei einem einzelnen Eintrag gibt es unten die Handauswahl,
-        // die dann Vorrang hat.
+        usedSmartCapture = false
+        applySingleDefaults()
+        scheduleSmartCapture(for: input)
+    }
+
+    /// Nur bei einem einzelnen Eintrag gibt es unten die Handauswahl,
+    /// die dann Vorrang hat.
+    private func applySingleDefaults() {
         guard suggestions.count == 1, !typeChosenManually,
               let first = suggestions.first else { return }
         type = first.type
@@ -363,6 +398,25 @@ struct QuickCaptureSheet: View {
         if let date = first.date {
             eventDate = date
             eventDuration = first.durationHours
+        }
+    }
+
+    /// Fragt Apple Intelligence, wenn das Gerät es kann. Beim Diktieren ändert
+    /// sich der Text ständig, deshalb erst nach einer kurzen Pause — und jede
+    /// neue Änderung wirft die vorige Anfrage weg.
+    private func scheduleSmartCapture(for input: String) {
+        guard SmartCapture.isAvailable else { return }
+        smartTask?.cancel()
+        smartTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if Task.isCancelled { return }
+            let smarter = await SmartCapture.suggestions(for: input)
+            if Task.isCancelled { return }
+            // Nur übernehmen, wenn der Text inzwischen nicht weitergelaufen ist.
+            guard let smarter, input == text else { return }
+            suggestions = smarter
+            usedSmartCapture = true
+            applySingleDefaults()
         }
     }
 
