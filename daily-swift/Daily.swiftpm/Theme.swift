@@ -20,7 +20,7 @@ extension Color {
     static let dotMeal   = Color(red: 1.0,   green: 0.839, blue: 0.039)
 }
 
-enum Category: String, CaseIterable, Identifiable {
+enum Category: String, CaseIterable, Identifiable, Codable {
     case focus, sport, chill, school, todo, meal
     var id: String { rawValue }
     var color: Color {

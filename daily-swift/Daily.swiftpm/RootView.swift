@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RootView: View {
     @StateObject private var store = Store()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -19,5 +20,9 @@ struct RootView: View {
         .environmentObject(store)
         .tint(.accent)
         .preferredColorScheme(.dark)
+        .onChange(of: scenePhase) { _, phase in
+            // App wird weggelegt oder geschlossen: letzten Stand sofort sichern.
+            if phase != .active { store.saveNow() }
+        }
     }
 }
