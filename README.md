@@ -21,18 +21,23 @@ das ausführliche Produktkonzept in [`Anweisungen/KONZEPT.md`](Anweisungen/KONZE
 
 ```
 daily-swift/Daily.swiftpm/   Die App (Swift Playgrounds Package)
-  Sources/
-    DailyApp.swift           App-Einstieg
-    RootView.swift           Tab-Navigation
-    TodayView.swift          Dashboard: Wetter-Hero, Wochen-Swipe, Tagesplan
-    CalendarView.swift       Kalender mit Drag & Drop, Wochen-/Monatsansicht
-    TimeboxPrototypeView.swift  Timebox-Prototyp (direkte Manipulation)
-    TasksView.swift          To-Dos
-    NotesView.swift          Notizen
-    QuickCapture.swift       Sprach-Schnellerfassung
-    Store.swift              Zentraler In-Memory-Datenspeicher
-    Models.swift             Datentypen
-    Theme.swift              Farben, Abstände, Typografie
+  Package.swift              Paket-Manifest (von Playgrounds gepflegt)
+  DailyApp.swift             App-Einstieg
+  RootView.swift             Tab-Navigation
+  TodayView.swift            Dashboard: Wetter-Hero, Wochen-Swipe, Tagesplan
+  CalendarView.swift         Kalender mit Drag & Drop, Wochen-/Monatsansicht
+  TimeboxPrototypeView.swift Timebox-Prototyp (direkte Manipulation)
+  TasksView.swift            To-Dos
+  NotesView.swift            Notizen
+  QuickCapture.swift         Sprach-Schnellerfassung
+  Store.swift                Zentraler In-Memory-Datenspeicher
+  Models.swift               Datentypen
+  Theme.swift                Farben, Abstände, Typografie
+  Resources/Assets.xcassets  App-Icon
+
+Die Swift-Dateien liegen bewusst direkt neben Package.swift und nicht in
+einem Sources/-Ordner: nur so listet Swift Playgrounds sie am iPad in der
+Code-Seitenleiste auf.
 
 Anweisungen/                 Projektdokumentation (siehe unten)
 GIT-WORKFLOW.md              Wie wir mit Git und GitHub arbeiten

@@ -22,7 +22,7 @@ jobs:
         with:
           swift-version: "5.10"
       - name: Syntax-Check aller Swift-Dateien
-        run: swiftc -parse daily-swift/Daily.swiftpm/Sources/*.swift
+        run: swiftc -parse daily-swift/Daily.swiftpm/*.swift
 
   build-ios:
     if: github.event_name == 'pull_request'
