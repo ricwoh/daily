@@ -112,11 +112,20 @@ Wenn das iPad ohnehin laut ist: die Rückfrage vorlesen lassen
 kostet nichts extra. **Muss abschaltbar sein** — als Schalter in den
 Einstellungen, Standard vermutlich aus.
 
-### Mehrere Einträge aus einem Redefluss — Idee
+### Mehrere Einträge aus einem Redefluss — GEBAUT (regelbasiert)
 Einmal alles reinsprechen, die App legt daraus mehrere Aufgaben, Termine und
-Notizen auf einmal an, statt nur einen Eintrag. Braucht ein Zerlegen des Textes
-in einzelne Absichten — dafür wäre ein kleines Sprachmodell tatsächlich der
-passendere Weg als feste Regeln.
+Notizen auf einmal an. Getrennt wird an Satzzeichen (falls die Spracherkennung
+welche liefert) und sonst an eindeutigen Einleitungen: "Notiz an mich",
+"ich bin verabredet", "außerdem", "und dann", "erinnere mich", "Termin mit" …
+
+Bewusst NICHT getrennt wird an Allerweltswörtern wie "noch" — das steht viel zu
+oft mitten im Satz und würde alles zerhacken.
+
+Grenze der Methode: wer ohne solche Einleitungen durchspricht, bekommt weiter
+einen einzigen Eintrag. Genau hier wäre ein kleines Sprachmodell klar besser,
+weil es die Absichten am Sinn erkennt statt an Signalwörtern. Apple liefert
+seit iOS 26 ein Modell direkt auf dem Gerät mit (kostenlos, offline) — braucht
+aber ein Apple-Intelligence-fähiges Gerät. Wäre der nächste Ausbauschritt.
 
 ### Kurzbefehl von außerhalb der App — Idee für später
 Erfassen per iOS-Kurzbefehl, ohne die App zu öffnen. Dann aber ohne

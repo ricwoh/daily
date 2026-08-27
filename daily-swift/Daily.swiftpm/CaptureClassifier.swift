@@ -14,8 +14,12 @@ import Foundation
 // später ein Sprachmodell übernehmen soll, ist classify() die einzige Stelle,
 // die getauscht werden muss.
 
-struct CaptureSuggestion {
+struct CaptureSuggestion: Identifiable {
+    let id = UUID()
     var type: CaptureType
+    /// Der Text, der als Titel gespeichert wird — ohne Einleitung
+    /// wie "Notiz an mich".
+    var title: String
     /// Nur bei .event gesetzt.
     var date: Date?
     var durationHours: Int
@@ -93,9 +97,10 @@ enum CaptureClassifier {
 
         let text = raw.lowercased()
         let words = tokenize(text)
+        let title = cleanedTitle(raw)
 
         guard !words.isEmpty else {
-            return CaptureSuggestion(type: .note, date: nil, durationHours: 1, whenLabel: "flexibel")
+            return CaptureSuggestion(type: .note, title: raw, date: nil, durationHours: 1, whenLabel: "flexibel")
         }
 
         let day = dayOffset(words: words, now: now, calendar: calendar)
@@ -104,7 +109,7 @@ enum CaptureClassifier {
         // Eine ausdrückliche Notiz-Ankündigung schlägt alles andere — auch eine
         // Uhrzeit, denn "Notiz: Zug fährt um 10" ist keine Verabredung.
         if let noteHit = firstIndexOfPhrase(notePhrases, in: text, words: words), noteHit <= 2 {
-            return CaptureSuggestion(type: .note, date: nil, durationHours: duration,
+            return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
                                      whenLabel: whenLabel(for: day))
         }
 
@@ -112,14 +117,14 @@ enum CaptureClassifier {
         if let time = timeOfDay(words: words) {
             let date = buildDate(dayOffset: day, hour: time.hour, minute: time.minute,
                                  now: now, calendar: calendar)
-            return CaptureSuggestion(type: .event, date: date, durationHours: duration,
+            return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
                                      whenLabel: whenLabel(for: day ?? 0))
         }
 
         // Ohne Uhrzeit gewinnt die Aufgabe: "Morgen früh Milch kaufen" ist
         // eine Aufgabe für morgen, keine Verabredung.
         if looksLikeTodo(text: text, words: words) {
-            return CaptureSuggestion(type: .todo, date: nil, durationHours: duration,
+            return CaptureSuggestion(type: .todo, title: title, date: nil, durationHours: duration,
                                      whenLabel: whenLabel(for: day))
         }
 
@@ -128,11 +133,11 @@ enum CaptureClassifier {
             let hour = dayPartHour(words: words) ?? 9
             let date = buildDate(dayOffset: day, hour: hour, minute: 0,
                                  now: now, calendar: calendar)
-            return CaptureSuggestion(type: .event, date: date, durationHours: duration,
+            return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
                                      whenLabel: whenLabel(for: day))
         }
 
-        return CaptureSuggestion(type: .note, date: nil, durationHours: duration,
+        return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
                                  whenLabel: "flexibel")
     }
 
@@ -280,4 +285,121 @@ enum CaptureClassifier {
         default:     return "nächste-woche"
         }
     }
+
+    // MARK: - Mehrere Absichten in einer Aufnahme
+
+    /// Wörter, die typischerweise eine neue Absicht einleiten. Beim Diktieren
+    /// fehlt jede Satzzeichen-Hilfe, also sind das die einzigen Anhaltspunkte.
+    /// Bewusst nur eindeutige Wendungen — "noch" allein käme viel zu oft mitten
+    /// im Satz vor und würde alles zerhacken.
+    private static let segmentCues: [[String]] = [
+        ["notiz"], ["notizen"],
+        ["erinnere"], ["erinner"],
+        ["außerdem"], ["ausserdem"], ["danach"], ["übrigens"], ["uebrigens"],
+        ["und", "dann"], ["dann", "noch"], ["und", "noch"],
+        ["ich", "muss", "noch"], ["ich", "soll", "noch"], ["ich", "will", "noch"],
+        ["ich", "bin", "verabredet"], ["ich", "treffe"], ["ich", "habe", "termin"],
+        ["termin", "mit"], ["aufgabe"],
+    ]
+
+    /// Einleitungen, die im Titel nichts verloren haben.
+    private static let leadIns: [[String]] = [
+        ["notiz", "an", "mich"], ["kurze", "notiz"], ["notiz"],
+        ["erinnere", "mich", "daran"], ["erinnere", "mich"], ["erinner", "mich"],
+        ["außerdem"], ["ausserdem"], ["danach"], ["übrigens"],
+        ["und", "dann"], ["dann", "noch"], ["und", "noch"], ["aufgabe"],
+    ]
+
+    /// Zerlegt eine Aufnahme in einzelne Absichten.
+    /// "Zehn Eier morgen kaufen ich bin verabredet mit Saskia am Freitag
+    ///  Notiz an mich Kalender aufräumen" → drei Teile.
+    static func splitIntoSegments(_ raw: String) -> [String] {
+        // Falls die Spracherkennung Satzzeichen geliefert hat, sind die das
+        // verlässlichste Signal — daran zuerst trennen.
+        let sentences = raw.split(whereSeparator: { ".!?;".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        var result: [String] = []
+        for sentence in (sentences.isEmpty ? [raw] : sentences) {
+            result.append(contentsOf: splitAtCues(sentence))
+        }
+        return result.isEmpty ? [raw] : result
+    }
+
+    private static func splitAtCues(_ sentence: String) -> [String] {
+        let words = sentence.split(separator: " ").map(String.init)
+        guard words.count > 3 else { return [sentence] }
+        let lower = words.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+
+        var cuts: [Int] = []
+        var index = 1                       // nie vor dem ersten Wort trennen
+        while index < words.count {
+            if matchesCue(lower, at: index) {
+                // Zu kurze Schnipsel entstehen lassen wir nicht: der vorige
+                // Teil braucht mindestens zwei Wörter.
+                if index - (cuts.last ?? 0) >= 2 {
+                    cuts.append(index)
+                    index += 1
+                    continue
+                }
+            }
+            index += 1
+        }
+
+        guard !cuts.isEmpty else { return [sentence] }
+
+        var segments: [String] = []
+        var start = 0
+        for cut in cuts + [words.count] {
+            let part = words[start..<cut].joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+            if !part.isEmpty { segments.append(part) }
+            start = cut
+        }
+        return segments
+    }
+
+    private static func matchesCue(_ lower: [String], at index: Int) -> Bool {
+        for cue in segmentCues where index + cue.count <= lower.count {
+            if Array(lower[index..<(index + cue.count)]) == cue { return true }
+        }
+        return false
+    }
+
+    /// Streicht eine einleitende Wendung, damit im Titel nicht
+    /// "Notiz an mich Kalender aufräumen" steht.
+    private static func cleanedTitle(_ raw: String) -> String {
+        let words = raw.trimmingCharacters(in: .whitespaces).split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return raw }
+        let lower = words.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+
+        for lead in leadIns where lead.count < words.count {
+            if Array(lower[0..<lead.count]) == lead {
+                var rest = Array(words[lead.count...])
+                // Ein übriggebliebenes Füllwort am Anfang mitnehmen.
+                if let first = rest.first?.lowercased(), ["noch", "dass", "das"].contains(first) {
+                    rest.removeFirst()
+                }
+                guard !rest.isEmpty else { return raw }
+                return capitalizeFirst(rest.joined(separator: " "))
+            }
+        }
+        return capitalizeFirst(words.joined(separator: " "))
+    }
+
+    private static func capitalizeFirst(_ text: String) -> String {
+        guard let first = text.first else { return text }
+        return String(first).uppercased() + text.dropFirst()
+    }
+
+    /// Der übliche Weg von außen: Aufnahme rein, fertige Einträge raus.
+    static func classifyAll(_ raw: String,
+                            now: Date = Date(),
+                            calendar: Calendar = .current) -> [CaptureSuggestion] {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return [] }
+        return splitIntoSegments(trimmed).map { classify($0, now: now, calendar: calendar) }
+    }
+
 }

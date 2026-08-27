@@ -234,6 +234,9 @@ struct QuickCaptureSheet: View {
     @State private var suggestedWhen = "flexibel"
     /// Sobald der Typ von Hand gewählt wurde, mischt sich die Automatik nicht mehr ein.
     @State private var typeChosenManually = false
+    /// Was die App aus der Aufnahme herausgelesen hat — bei mehreren Sätzen
+    /// auch mehrere Einträge.
+    @State private var suggestions: [CaptureSuggestion] = []
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -253,13 +256,23 @@ struct QuickCaptureSheet: View {
                             .padding(.vertical, 10)
                     }
                 }
-                if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                if suggestions.count == 1 {
                     Section("Wird angelegt als") {
                         CapturePreviewRow(type: type,
-                                          title: text,
+                                          title: suggestions[0].title,
                                           date: type == .event ? eventDate : nil,
                                           durationHours: eventDuration,
                                           whenLabel: suggestedWhen)
+                    }
+                } else if suggestions.count > 1 {
+                    Section("Wird angelegt als \(suggestions.count) Einträge") {
+                        ForEach(suggestions) { item in
+                            CapturePreviewRow(type: item.type,
+                                              title: item.title,
+                                              date: item.date,
+                                              durationHours: item.durationHours,
+                                              whenLabel: item.whenLabel)
+                        }
                     }
                 }
                 Section("Was hast du auf dem Herzen?") {
@@ -267,31 +280,33 @@ struct QuickCaptureSheet: View {
                         .focused($textFocused)
                         .lineLimit(3...6)
                 }
-                Section("Kategorie") {
-                    Picker("Typ", selection: Binding(
-                        get: { type },
-                        // SwiftUI schreibt beim Aufbauen der Ansicht den
-                        // aktuellen Wert einmal zurück. Nur eine echte
-                        // Änderung zählt als Handauswahl — sonst schaltet
-                        // sich die Automatik sofort selbst ab.
-                        set: { newValue in
-                            guard newValue != type else { return }
-                            type = newValue
-                            typeChosenManually = true
+                if suggestions.count <= 1 {
+                    Section("Kategorie") {
+                        Picker("Typ", selection: Binding(
+                            get: { type },
+                            // SwiftUI schreibt beim Aufbauen der Ansicht den
+                            // aktuellen Wert einmal zurück. Nur eine echte
+                            // Änderung zählt als Handauswahl — sonst schaltet
+                            // sich die Automatik sofort selbst ab.
+                            set: { newValue in
+                                guard newValue != type else { return }
+                                type = newValue
+                                typeChosenManually = true
+                            }
+                        )) {
+                            ForEach(CaptureType.allCases, id: \.self) { t in
+                                Text(t.rawValue).tag(t)
+                            }
                         }
-                    )) {
-                        ForEach(CaptureType.allCases, id: \.self) { t in
-                            Text(t.rawValue).tag(t)
-                        }
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
-                }
-                if type == .event {
-                    Section("Wann") {
-                        DatePicker("Datum & Uhrzeit", selection: $eventDate,
-                                   displayedComponents: [.date, .hourAndMinute])
-                        Stepper("Dauer: \(eventDuration) h",
-                                value: $eventDuration, in: 1...4)
+                    if type == .event {
+                        Section("Wann") {
+                            DatePicker("Datum & Uhrzeit", selection: $eventDate,
+                                       displayedComponents: [.date, .hourAndMinute])
+                            Stepper("Dauer: \(eventDuration) h",
+                                    value: $eventDuration, in: 1...4)
+                        }
                     }
                 }
             }
@@ -338,32 +353,59 @@ struct QuickCaptureSheet: View {
     /// Ordnet den Text automatisch als Aufgabe, Termin oder Notiz ein.
     /// Ein Fingertipp auf die Kategorie gewinnt immer gegen den Vorschlag.
     private func applySuggestion(for input: String) {
-        guard !typeChosenManually else { return }
-        let suggestion = CaptureClassifier.classify(input)
-        type = suggestion.type
-        suggestedWhen = suggestion.whenLabel
-        if let date = suggestion.date {
+        suggestions = CaptureClassifier.classifyAll(input)
+        // Nur bei einem einzelnen Eintrag gibt es unten die Handauswahl,
+        // die dann Vorrang hat.
+        guard suggestions.count == 1, !typeChosenManually,
+              let first = suggestions.first else { return }
+        type = first.type
+        suggestedWhen = first.whenLabel
+        if let date = first.date {
             eventDate = date
-            eventDuration = suggestion.durationHours
+            eventDuration = first.durationHours
         }
     }
 
     private func save() {
         speech.stop()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        switch type {
+
+        // Mehrere Absichten in einer Aufnahme: jede einzeln anlegen.
+        if suggestions.count > 1 {
+            for item in suggestions { create(item) }
+            return
+        }
+
+        // Einzelner Eintrag: was unten im Sheet steht, gilt — auch wenn der
+        // Typ von Hand geändert oder das Datum verschoben wurde.
+        let title = suggestions.first?.title ?? text
+        create(CaptureSuggestion(type: type,
+                                 title: title,
+                                 date: eventDate,
+                                 durationHours: eventDuration,
+                                 whenLabel: suggestedWhen))
+    }
+
+    /// Legt einen erkannten Eintrag an der richtigen Stelle an.
+    private func create(_ item: CaptureSuggestion) {
+        let title = item.title.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return }
+
+        switch item.type {
         case .todo:
-            store.addTask(trimmed, important: false, when: suggestedWhen)
+            store.addTask(title, important: false, when: item.whenLabel)
         case .note:
-            store.addNote(trimmed, body: "")
+            store.addNote(title, body: "")
         case .event:
             let cal = Calendar.current
-            let h = cal.component(.hour, from: eventDate)
-            let m = cal.component(.minute, from: eventDate)
-            let weekday = (cal.component(.weekday, from: eventDate) + 5) % 7 // 0=Mo
+            let date = item.date ?? Date()
+            let h = cal.component(.hour, from: date)
+            let m = cal.component(.minute, from: date)
+            let weekday = (cal.component(.weekday, from: date) + 5) % 7 // 0=Mo
             store.addCalendarEvent(
-                CalEvent(day: weekday, startMinutes: max(8*60, min(20*60, h*60 + m)),
-                         durationMinutes: eventDuration*60, title: trimmed, cat: .focus)
+                CalEvent(day: weekday,
+                         startMinutes: max(8*60, min(20*60, h*60 + m)),
+                         durationMinutes: item.durationHours*60,
+                         title: title, cat: .focus)
             )
         }
     }
