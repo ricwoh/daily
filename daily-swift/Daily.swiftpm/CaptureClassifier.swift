@@ -115,15 +115,15 @@ enum CaptureClassifier {
 
         // Eine echte Uhrzeit ist das stärkste Zeichen für einen Termin.
         if let time = timeOfDay(words: words) {
-            let date = buildDate(dayOffset: day, hour: time.hour, minute: time.minute,
-                                 now: now, calendar: calendar)
+            let date = resolveDate(raw: raw, dayOffset: day, hour: time.hour,
+                                   minute: time.minute, now: now, calendar: calendar)
             return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
                                      whenLabel: whenLabel(for: day ?? 0))
         }
 
         // Ohne Uhrzeit gewinnt die Aufgabe: "Morgen früh Milch kaufen" ist
         // eine Aufgabe für morgen, keine Verabredung.
-        if looksLikeTodo(text: text, words: words) {
+        if looksLikeTodo(text: text, words: words, original: raw) {
             return CaptureSuggestion(type: .todo, title: title, date: nil, durationHours: duration,
                                      whenLabel: whenLabel(for: day))
         }
@@ -131,8 +131,8 @@ enum CaptureClassifier {
         // Nur ein Tag genannt, kein Verb: "Montag Zahnarzt" → Termin.
         if let day {
             let hour = dayPartHour(words: words) ?? 9
-            let date = buildDate(dayOffset: day, hour: hour, minute: 0,
-                                 now: now, calendar: calendar)
+            let date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: 0,
+                                   now: now, calendar: calendar)
             return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
                                      whenLabel: whenLabel(for: day))
         }
@@ -150,10 +150,18 @@ enum CaptureClassifier {
             .map(String.init)
     }
 
-    private static func looksLikeTodo(text: String, words: [String]) -> Bool {
+    private static func looksLikeTodo(text: String, words: [String], original: String) -> Bool {
         if todoPhrases.contains(where: { text.contains($0) }) { return true }
         if let first = words.first, todoImperatives.contains(first) { return true }
         if words.contains(where: { todoInfinitives.contains($0) }) { return true }
+
+        // Was auf keiner Liste steht, erkennt Apples Wortart-Erkennung:
+        // ein Verb in Grundform und kein gebeugtes Hilfsverb im Satz — das
+        // ist das Muster von "Milch besorgen", nicht von "Das Buch war gut".
+        if !LanguageTools.hasFiniteVerb(in: original),
+           !LanguageTools.actionVerbs(in: original).isEmpty {
+            return true
+        }
         return false
     }
 
@@ -260,6 +268,22 @@ enum CaptureClassifier {
             if idx > 0, let n = Int(words[idx - 1]) { return min(4, max(1, n)) }
         }
         return 1
+    }
+
+    /// Der Apple-Detektor versteht "am Freitag" oder "nächsten Dienstag"
+    /// besser als jede Wortliste. Die Uhrzeit setzen wir selbst, weil unsere
+    /// Regeln auf "halb 3" und "um 8 abends" geprüft sind — die trifft der
+    /// Detektor nicht zuverlässig.
+    private static func resolveDate(raw: String, dayOffset: Int?, hour: Int, minute: Int,
+                                    now: Date, calendar: Calendar) -> Date {
+        if let detected = LanguageTools.firstDate(in: raw) {
+            var parts = calendar.dateComponents([.year, .month, .day], from: detected)
+            parts.hour = hour
+            parts.minute = minute
+            if let combined = calendar.date(from: parts) { return combined }
+        }
+        return buildDate(dayOffset: dayOffset, hour: hour, minute: minute,
+                         now: now, calendar: calendar)
     }
 
     private static func buildDate(dayOffset: Int?, hour: Int, minute: Int,
@@ -394,12 +418,16 @@ enum CaptureClassifier {
 
     private enum AnchorKind { case todo, event, note }
 
-    private static func anchorKind(_ word: String, isFirst: Bool) -> AnchorKind? {
+    private static func anchorKind(_ word: String, isFirst: Bool,
+                                   verbs: Set<String>) -> AnchorKind? {
         if notePhrases.contains(where: { word.hasPrefix($0) }) { return .note }
         if eventAnchorWords.contains(word) || timeAnchorWords.contains(word) { return .event }
         if word.contains(":"), word.split(separator: ":").count == 2,
            Int(word.split(separator: ":")[0]) != nil { return .event }
-        if todoInfinitives.contains(word) || (isFirst && todoImperatives.contains(word)) { return .todo }
+        // verbs kommt von Apples Wortart-Erkennung — damit zählen auch Verben,
+        // die auf keiner unserer Listen stehen.
+        if todoInfinitives.contains(word) || verbs.contains(word)
+            || (isFirst && todoImperatives.contains(word)) { return .todo }
         return nil
     }
 
@@ -420,9 +448,12 @@ enum CaptureClassifier {
         guard words.count >= 8 else { return [sentence] }
         let lower = words.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
 
+        let verbs = LanguageTools.actionVerbs(in: sentence)
         var found: [(index: Int, kind: AnchorKind)] = []
         for (i, word) in lower.enumerated() {
-            if let kind = anchorKind(word, isFirst: i == 0) { found.append((i, kind)) }
+            if let kind = anchorKind(word, isFirst: i == 0, verbs: verbs) {
+                found.append((i, kind))
+            }
         }
         guard found.count >= 2 else { return [sentence] }
 

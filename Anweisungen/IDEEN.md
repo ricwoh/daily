@@ -130,3 +130,41 @@ aber ein Apple-Intelligence-fähiges Gerät. Wäre der nächste Ausbauschritt.
 ### Kurzbefehl von außerhalb der App — Idee für später
 Erfassen per iOS-Kurzbefehl, ohne die App zu öffnen. Dann aber ohne
 Live-Vorschau — deshalb soll der Weg in der App der bequemere bleiben.
+
+## Verstehen ohne KI — Apples Sprachwerkzeuge (2026-08-27)
+
+Rico: "Wie hat man's damals gemacht, bevor's KI gab? Irgendwie muss man doch
+auch Schlauigkeit ohne KI hinbekommen." — Ja, und Apple liefert die mit.
+Beides läuft offline, auf jedem Gerät, **ab iOS 12**, ohne Apple Intelligence.
+
+### Eingebaut
+- **`NSDataDetector`** versteht Datums- und Zeitangaben in normalem Deutsch.
+  Bestimmt jetzt den Tag eines Termins. Die Uhrzeit setzen weiter unsere
+  eigenen Regeln, weil die auf "halb 3" und "um 8 abends" geprüft sind.
+- **`NLTagger`** sagt für jedes Wort die Wortart. Damit zählen auch Verben,
+  die auf keiner handgepflegten Liste stehen — sowohl beim Erkennen einer
+  Aufgabe als auch beim Trennen am Typwechsel.
+- Neue Faustregel für Aufgaben: Verb in Grundform **und kein gebeugtes
+  Hilfsverb** im Satz. "Milch besorgen" ist eine Aufgabe, "Das Buch war gut"
+  nicht — obwohl beide ein Verb enthalten.
+
+### Grundsatzentscheidung (Rico)
+Die App muss **ab iOS 18 auf alten Geräten** laufen. Ein Sprachmodell kommt
+höchstens als Zugabe dazu, die sich einschaltet, wenn das Gerät sie hergibt —
+nie als Voraussetzung. Später ist ein kompletter Umstieg auf iOS 26 denkbar,
+aber erst wenn genug Geräte so weit sind.
+
+### Offen: Apple Intelligence als Zugabe
+`FoundationModels` (iOS 26, Apple-Intelligence-Gerät) wäre für das Zerlegen
+eines Redeflusses in Absichten deutlich besser als Regeln — genau der Fall,
+an dem die Regeln heute scheitern. Ricos iPad Air M2 könnte es.
+Zu klären, bevor sich das lohnt:
+- Lässt Swift Playgrounds `import FoundationModels` überhaupt zu?
+- Sauber als optionaler Pfad bauen: erkennen, ob das Gerät es kann, sonst
+  weiter mit den Regeln. Zwei Wege, die dasselbe Ergebnis liefern müssen.
+
+### Was auch die besten Regeln nicht retten
+Im Test vom 2026-08-27 hieß "Dienstag" viermal "im Dienst" — die
+Spracherkennung selbst hatte es verstümmelt. Kein nachgelagerter Algorithmus
+kann das reparieren. Hier hülfe nur, die Alternativvorschläge der
+Spracherkennung anzubieten (siehe "Rückfrage bei echter Mehrdeutigkeit").
