@@ -246,6 +246,10 @@ struct QuickCaptureSheet: View {
     @State private var type: CaptureType = .note
     @State private var eventDate = Date()
     @State private var eventDuration = 1
+    /// Vorschlag für die "Wann"-Zeile einer Aufgabe.
+    @State private var suggestedWhen = "flexibel"
+    /// Sobald der Typ von Hand gewählt wurde, mischt sich die Automatik nicht mehr ein.
+    @State private var typeChosenManually = false
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -291,7 +295,10 @@ struct QuickCaptureSheet: View {
                         .lineLimit(3...6)
                 }
                 Section("Kategorie") {
-                    Picker("Typ", selection: $type) {
+                    Picker("Typ", selection: Binding(
+                        get: { type },
+                        set: { type = $0; typeChosenManually = true }
+                    )) {
                         ForEach(CaptureType.allCases, id: \.self) { t in
                             Text(t.rawValue).tag(t)
                         }
@@ -327,9 +334,10 @@ struct QuickCaptureSheet: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            // TODO: echte Klassifizierung
-            type = .note
             speech.start()
+        }
+        .onChange(of: text) { _, newValue in
+            applySuggestion(for: newValue)
         }
         .onDisappear {
             speech.stop()
@@ -343,6 +351,19 @@ struct QuickCaptureSheet: View {
             if focused {
                 speech.stop()
             }
+        }
+    }
+
+    /// Ordnet den Text automatisch als Aufgabe, Termin oder Notiz ein.
+    /// Ein Fingertipp auf die Kategorie gewinnt immer gegen den Vorschlag.
+    private func applySuggestion(for input: String) {
+        guard !typeChosenManually else { return }
+        let suggestion = CaptureClassifier.classify(input)
+        type = suggestion.type
+        suggestedWhen = suggestion.whenLabel
+        if let date = suggestion.date {
+            eventDate = date
+            eventDuration = suggestion.durationHours
         }
     }
 
@@ -361,7 +382,7 @@ struct QuickCaptureSheet: View {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         switch type {
         case .todo:
-            store.addTask(trimmed, important: false, when: "heute")
+            store.addTask(trimmed, important: false, when: suggestedWhen)
         case .note:
             store.addNote(trimmed, body: "")
         case .event:

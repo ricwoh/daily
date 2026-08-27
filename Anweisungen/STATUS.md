@@ -200,6 +200,29 @@ Drei Varianten besprochen und in `IDEEN.md` festgehalten. Kurzfassung:
 5. Weiter offen: echte Kalenderdaten statt `day: 0-6`, Detail-Editoren,
    Routine-Editor, Wetter-API, KI-Klassifizierung (#2).
 
+## Spracheingabe wird eingeordnet (2026-08-27, Issue #2)
+- Bisher landete jede Schnellerfassung als Notiz (`// TODO: echte Klassifizierung`).
+  Jetzt entscheidet `CaptureClassifier.swift` aus dem Text selbst, ob daraus
+  Aufgabe, Termin oder Notiz wird — und liest bei Terminen Tag, Uhrzeit und
+  Dauer gleich mit heraus.
+- Regeln statt KI: läuft sofort, ohne Internet, ohne API-Schlüssel. Falls das
+  später ein Sprachmodell übernehmen soll, ist `classify()` die einzige Stelle,
+  die getauscht werden muss. Damit ist die offene Entscheidung "KI-Backend"
+  für dieses Feature erst mal vom Tisch.
+- Die Einordnung läuft bei jeder Textänderung, nicht mehr beim Öffnen (vorher
+  gab es zu dem Zeitpunkt noch gar keinen Text). Ein Fingertipp auf die
+  Kategorie schaltet die Automatik für diese Eingabe ab.
+- Aufgaben bekommen den erkannten Zeitpunkt statt hart "heute".
+- Geprüft: 14 Beispielsätze, alle richtig eingeordnet. Da hier kein Swift läuft,
+  wurde die Regel-Logik dafür in Python nachgebaut — das prüft die Regeln,
+  nicht den Swift-Code. Der echte Test ist das Ausprobieren am iPad.
+
+## Abgleich zwischen Geräten: geparkt (2026-08-27)
+Rico: zu viele offene Punkte gleichzeitig, erst mal ruhen lassen. Die drei
+Varianten stehen ausgearbeitet in IDEEN.md. Persistenz wurde am iPad bestätigt
+(Notiz angelegt, App geschlossen, wieder geöffnet — Notiz noch da).
+Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
+
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
 - Daten bleiben lokal (Privacy-First)
