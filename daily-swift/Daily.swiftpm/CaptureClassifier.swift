@@ -322,8 +322,11 @@ enum CaptureClassifier {
 
         var result: [String] = []
         for sentence in (sentences.isEmpty ? [raw] : sentences) {
-            result.append(contentsOf: splitAtCues(sentence))
+            for part in splitAtCues(sentence) {           // 1. Signalwörter
+                result.append(contentsOf: splitAtTypeChanges(part))   // 2. Typwechsel
+            }
         }
+        result = mergeLeadInOnly(result)
         return result.isEmpty ? [raw] : result
     }
 
@@ -358,6 +361,109 @@ enum CaptureClassifier {
             start = cut
         }
         return segments
+    }
+
+
+    // MARK: Trennen am Typwechsel
+    //
+    // Zweites Verfahren neben den Signalwörtern, nach Ricos Vorschlag: wo die
+    // Art des Eintrags wechselt (Aufgabe → Termin → Notiz), fängt etwas Neues
+    // an. Getrennt wird aber nur an einem erkennbaren Satzanfang — sonst
+    // entstehen Fetzen wie "Uhr Kalender".
+
+    private static let eventAnchorWords: Set<String> = [
+        "verabredet", "termin", "termine", "treffe", "treffen",
+        "meeting", "besprechung", "date",
+    ]
+    private static let timeAnchorWords: Set<String> = ["uhr", "halb"]
+
+    /// Wörter, an denen ein neuer Gedanke beginnen kann.
+    private static let starterWords: Set<String> = [
+        "ich", "wir", "und", "dann", "außerdem", "ausserdem", "danach",
+        "übrigens", "noch", "auch", "notiz", "notizen", "termin",
+        "erinnere", "erinner", "aufgabe",
+    ]
+
+    /// Teile, die nach Abzug der Einleitung nichts mehr enthalten — die
+    /// gehören zum folgenden Teil ("Notiz an mich" + "noch Kalender aufräumen").
+    private static let leadInOnly: [[String]] = [
+        ["notiz", "an", "mich"], ["kurze", "notiz"], ["notiz"],
+        ["erinnere", "mich", "daran"], ["erinnere", "mich"], ["erinner", "mich"],
+        ["aufgabe"], ["termin"], ["außerdem"], ["danach"],
+    ]
+
+    private enum AnchorKind { case todo, event, note }
+
+    private static func anchorKind(_ word: String, isFirst: Bool) -> AnchorKind? {
+        if notePhrases.contains(where: { word.hasPrefix($0) }) { return .note }
+        if eventAnchorWords.contains(word) || timeAnchorWords.contains(word) { return .event }
+        if word.contains(":"), word.split(separator: ":").count == 2,
+           Int(word.split(separator: ":")[0]) != nil { return .event }
+        if todoInfinitives.contains(word) || (isFirst && todoImperatives.contains(word)) { return .todo }
+        return nil
+    }
+
+    /// Vom Anker rückwärts zum nächsten erkennbaren Satzanfang.
+    /// `nil` heißt: keiner gefunden — dann lieber gar nicht trennen.
+    private static func boundary(before anchor: Int, after floor: Int, in lower: [String]) -> Int? {
+        if starterWords.contains(lower[anchor]) { return anchor }
+        var index = anchor
+        while index > floor + 1 {
+            index -= 1
+            if starterWords.contains(lower[index]) { return index }
+        }
+        return nil
+    }
+
+    private static func splitAtTypeChanges(_ sentence: String) -> [String] {
+        let words = sentence.split(separator: " ").map(String.init)
+        guard words.count >= 8 else { return [sentence] }
+        let lower = words.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+
+        var found: [(index: Int, kind: AnchorKind)] = []
+        for (i, word) in lower.enumerated() {
+            if let kind = anchorKind(word, isFirst: i == 0) { found.append((i, kind)) }
+        }
+        guard found.count >= 2 else { return [sentence] }
+
+        var cuts: [Int] = []
+        var previous = found[0]
+        for anchor in found.dropFirst() {
+            if anchor.kind != previous.kind,
+               let cut = boundary(before: anchor.index, after: previous.index, in: lower),
+               cut > (cuts.last ?? 0) + 1, cut < words.count {
+                cuts.append(cut)
+            }
+            previous = anchor
+        }
+        guard !cuts.isEmpty else { return [sentence] }
+
+        var segments: [String] = []
+        var start = 0
+        for cut in cuts + [words.count] {
+            let part = words[start..<cut].joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+            if !part.isEmpty { segments.append(part) }
+            start = cut
+        }
+        return segments
+    }
+
+    private static func mergeLeadInOnly(_ segments: [String]) -> [String] {
+        var result: [String] = []
+        var pending = ""
+        for segment in segments {
+            let lower = segment.split(separator: " ")
+                .map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+            if leadInOnly.contains(lower) {
+                pending = pending.isEmpty ? segment : pending + " " + segment
+                continue
+            }
+            result.append(pending.isEmpty ? segment : pending + " " + segment)
+            pending = ""
+        }
+        if !pending.isEmpty { result.append(pending) }
+        return result.isEmpty ? segments : result
     }
 
     private static func matchesCue(_ lower: [String], at index: Int) -> Bool {
