@@ -14,12 +14,6 @@ final class SpeechManager: ObservableObject {
     @Published var level: CGFloat = 0
     @Published var errorMessage: String?
 
-    // Diagnose-Felder (für das Status-Panel im Sheet)
-    @Published var engineRunning = false
-    @Published var recognizerAvailable = false
-    @Published var didReceiveAudio = false
-    @Published var lastRecognitionEvent = "—"
-
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -93,7 +87,6 @@ final class SpeechManager: ObservableObject {
             ensureSpeechAuthorization(startAfterAuthorization: true)
             return
         }
-        recognizerAvailable = recognizer?.isAvailable ?? false
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "Spracherkennung für Deutsch ist gerade nicht verfügbar."
             level = 0
@@ -104,8 +97,6 @@ final class SpeechManager: ObservableObject {
         transcript = ""
         errorMessage = nil
         receivedAudioFrames = false
-        didReceiveAudio = false
-        lastRecognitionEvent = "gestartet"
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
@@ -131,7 +122,6 @@ final class SpeechManager: ObservableObject {
                 guard frames > 0 else { return }
                 Task { @MainActor in
                     self?.receivedAudioFrames = true
-                    self?.didReceiveAudio = true
                 }
                 guard let channel = buffer.floatChannelData?[0] else { return }
                 var sum: Float = 0
@@ -151,7 +141,6 @@ final class SpeechManager: ObservableObject {
             engine.prepare()
             try engine.start()
             isRecording = true
-            engineRunning = engine.isRunning
             startAudioWatchdog()
 
             task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
@@ -159,10 +148,6 @@ final class SpeechManager: ObservableObject {
                     guard let self else { return }
                     if let result {
                         self.transcript = result.bestTranscription.formattedString
-                        self.lastRecognitionEvent = "Text: \(result.bestTranscription.formattedString.isEmpty ? "(leer)" : "ok")"
-                    }
-                    if let error {
-                        self.lastRecognitionEvent = "Fehler: \(error.localizedDescription)"
                     }
                     if error != nil || result?.isFinal == true {
                         if error != nil {
@@ -224,7 +209,6 @@ final class SpeechManager: ObservableObject {
         }
         task = nil
         isRecording = false
-        engineRunning = false
         level = 0
         receivedAudioFrames = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -246,6 +230,16 @@ struct QuickCaptureSheet: View {
     @State private var type: CaptureType = .note
     @State private var eventDate = Date()
     @State private var eventDuration = 1
+    /// Vorschlag für die "Wann"-Zeile einer Aufgabe.
+    @State private var suggestedWhen = "flexibel"
+    /// Sobald der Typ von Hand gewählt wurde, mischt sich die Automatik nicht mehr ein.
+    @State private var typeChosenManually = false
+    /// Was die App aus der Aufnahme herausgelesen hat — bei mehreren Sätzen
+    /// auch mehrere Einträge.
+    @State private var suggestions: [CaptureSuggestion] = []
+    /// Läuft, während das Gerätemodell die Eingabe nochmal anschaut.
+    @State private var smartTask: Task<Void, Never>?
+    @State private var usedSmartCapture = false
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -265,24 +259,31 @@ struct QuickCaptureSheet: View {
                             .padding(.vertical, 10)
                     }
                 }
-                Section("Diagnose (Mikrofon)") {
-                    diagRow("Spracherkennung erlaubt", speech.authorized)
-                    diagRow("Mikrofon erlaubt", speech.micAuthorized)
-                    diagRow("Recognizer verfügbar", speech.recognizerAvailable)
-                    diagRow("Audio-Engine läuft", speech.engineRunning)
-                    diagRow("Mikrofon-Signal kommt an", speech.didReceiveAudio)
-                    HStack {
-                        Text("Pegel").font(.system(size: 13))
-                        Spacer()
-                        Text(String(format: "%.2f", speech.level))
-                            .font(.system(size: 13, design: .monospaced)).foregroundColor(.text2)
+                if suggestions.count == 1 {
+                    Section {
+                        CapturePreviewRow(type: type,
+                                          title: suggestions[0].title,
+                                          date: type == .event ? eventDate : nil,
+                                          durationHours: eventDuration,
+                                          whenLabel: suggestedWhen)
+                    } header: {
+                        Text("Wird angelegt als")
+                    } footer: {
+                        sourceHint
                     }
-                    HStack {
-                        Text("Erkennung").font(.system(size: 13))
-                        Spacer()
-                        Text(speech.lastRecognitionEvent)
-                            .font(.system(size: 12)).foregroundColor(.text2)
-                            .lineLimit(1)
+                } else if suggestions.count > 1 {
+                    Section {
+                        ForEach(suggestions) { item in
+                            CapturePreviewRow(type: item.type,
+                                              title: item.title,
+                                              date: item.date,
+                                              durationHours: item.durationHours,
+                                              whenLabel: item.whenLabel)
+                        }
+                    } header: {
+                        Text("Wird angelegt als \(suggestions.count) Einträge")
+                    } footer: {
+                        sourceHint
                     }
                 }
                 Section("Was hast du auf dem Herzen?") {
@@ -290,20 +291,33 @@ struct QuickCaptureSheet: View {
                         .focused($textFocused)
                         .lineLimit(3...6)
                 }
-                Section("Kategorie") {
-                    Picker("Typ", selection: $type) {
-                        ForEach(CaptureType.allCases, id: \.self) { t in
-                            Text(t.rawValue).tag(t)
+                if suggestions.count <= 1 {
+                    Section("Kategorie") {
+                        Picker("Typ", selection: Binding(
+                            get: { type },
+                            // SwiftUI schreibt beim Aufbauen der Ansicht den
+                            // aktuellen Wert einmal zurück. Nur eine echte
+                            // Änderung zählt als Handauswahl — sonst schaltet
+                            // sich die Automatik sofort selbst ab.
+                            set: { newValue in
+                                guard newValue != type else { return }
+                                type = newValue
+                                typeChosenManually = true
+                            }
+                        )) {
+                            ForEach(CaptureType.allCases, id: \.self) { t in
+                                Text(t.rawValue).tag(t)
+                            }
                         }
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
-                }
-                if type == .event {
-                    Section("Wann") {
-                        DatePicker("Datum & Uhrzeit", selection: $eventDate,
-                                   displayedComponents: [.date, .hourAndMinute])
-                        Stepper("Dauer: \(eventDuration) h",
-                                value: $eventDuration, in: 1...4)
+                    if type == .event {
+                        Section("Wann") {
+                            DatePicker("Datum & Uhrzeit", selection: $eventDate,
+                                       displayedComponents: [.date, .hourAndMinute])
+                            Stepper("Dauer: \(eventDuration) h",
+                                    value: $eventDuration, in: 1...4)
+                        }
                     }
                 }
             }
@@ -327,12 +341,14 @@ struct QuickCaptureSheet: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            // TODO: echte Klassifizierung
-            type = .note
             speech.start()
+        }
+        .onChange(of: text) { _, newValue in
+            applySuggestion(for: newValue)
         }
         .onDisappear {
             speech.stop()
+            smartTask?.cancel()
         }
         .onChange(of: speech.transcript) { _, newValue in
             if !textFocused {
@@ -346,34 +362,168 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    private func diagRow(_ label: String, _ ok: Bool) -> some View {
-        HStack {
-            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundColor(ok ? .green : .red)
-                .font(.system(size: 14))
-            Text(label).font(.system(size: 13))
-            Spacer()
+    /// Ordnet den Text automatisch als Aufgabe, Termin oder Notiz ein.
+    /// Ein Fingertipp auf die Kategorie gewinnt immer gegen den Vorschlag.
+    /// Verrät beim Testen, welcher Weg das Ergebnis geliefert hat.
+    @ViewBuilder private var sourceHint: some View {
+        if usedSmartCapture {
+            Label("Von Apple Intelligence auf dem Gerät geordnet",
+                  systemImage: "sparkles")
+                .font(.system(size: 11.5))
+        } else if SmartCapture.isAvailable {
+            Text("Nach Regeln geordnet · Apple Intelligence schaut gleich nochmal drüber")
+                .font(.system(size: 11.5))
+        } else {
+            Text("Nach Regeln geordnet")
+                .font(.system(size: 11.5))
+        }
+    }
+
+    private func applySuggestion(for input: String) {
+        // Die Regeln antworten sofort — es soll nie ein leeres Feld stehen,
+        // während das Modell nachdenkt.
+        suggestions = CaptureClassifier.classifyAll(input)
+        usedSmartCapture = false
+        applySingleDefaults()
+        scheduleSmartCapture(for: input)
+    }
+
+    /// Nur bei einem einzelnen Eintrag gibt es unten die Handauswahl,
+    /// die dann Vorrang hat.
+    private func applySingleDefaults() {
+        guard suggestions.count == 1, !typeChosenManually,
+              let first = suggestions.first else { return }
+        type = first.type
+        suggestedWhen = first.whenLabel
+        if let date = first.date {
+            eventDate = date
+            eventDuration = first.durationHours
+        }
+    }
+
+    /// Fragt Apple Intelligence, wenn das Gerät es kann. Beim Diktieren ändert
+    /// sich der Text ständig, deshalb erst nach einer kurzen Pause — und jede
+    /// neue Änderung wirft die vorige Anfrage weg.
+    private func scheduleSmartCapture(for input: String) {
+        guard SmartCapture.isAvailable else { return }
+        smartTask?.cancel()
+        smartTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if Task.isCancelled { return }
+            let smarter = await SmartCapture.suggestions(for: input)
+            if Task.isCancelled { return }
+            // Nur übernehmen, wenn der Text inzwischen nicht weitergelaufen ist.
+            guard let smarter, input == text else { return }
+            suggestions = smarter
+            usedSmartCapture = true
+            applySingleDefaults()
         }
     }
 
     private func save() {
         speech.stop()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        switch type {
+
+        // Mehrere Absichten in einer Aufnahme: jede einzeln anlegen.
+        if suggestions.count > 1 {
+            for item in suggestions { create(item) }
+            return
+        }
+
+        // Einzelner Eintrag: was unten im Sheet steht, gilt — auch wenn der
+        // Typ von Hand geändert oder das Datum verschoben wurde.
+        let title = suggestions.first?.title ?? text
+        create(CaptureSuggestion(type: type,
+                                 title: title,
+                                 date: eventDate,
+                                 durationHours: eventDuration,
+                                 whenLabel: suggestedWhen))
+    }
+
+    /// Legt einen erkannten Eintrag an der richtigen Stelle an.
+    private func create(_ item: CaptureSuggestion) {
+        let title = item.title.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return }
+
+        switch item.type {
         case .todo:
-            store.addTask(trimmed, important: false, when: "heute")
+            store.addTask(title, important: false, when: item.whenLabel)
         case .note:
-            store.addNote(trimmed, body: "")
+            store.addNote(title, body: "")
         case .event:
             let cal = Calendar.current
-            let h = cal.component(.hour, from: eventDate)
-            let m = cal.component(.minute, from: eventDate)
-            let weekday = (cal.component(.weekday, from: eventDate) + 5) % 7 // 0=Mo
+            let date = item.date ?? Date()
+            let h = cal.component(.hour, from: date)
+            let m = cal.component(.minute, from: date)
+            let weekday = (cal.component(.weekday, from: date) + 5) % 7 // 0=Mo
             store.addCalendarEvent(
-                CalEvent(day: weekday, startMinutes: max(8*60, min(20*60, h*60 + m)),
-                         durationMinutes: eventDuration*60, title: trimmed, cat: .focus)
+                CalEvent(day: weekday,
+                         startMinutes: max(8*60, min(20*60, h*60 + m)),
+                         durationMinutes: item.durationHours*60,
+                         title: title, cat: .focus)
             )
         }
+    }
+}
+
+/// Zeigt beim Sprechen live, was aus der Eingabe wird — bevor gesichert wird.
+struct CapturePreviewRow: View {
+    let type: CaptureType
+    let title: String
+    let date: Date?
+    let durationHours: Int
+    let whenLabel: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 18))
+                .foregroundColor(.accent)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(type.rawValue.uppercased())
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.accent)
+                Text(title)
+                    .font(.system(size: 15))
+                    .lineLimit(2)
+                Text(detail)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.text2)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var symbol: String {
+        switch type {
+        case .todo:  return "checklist"
+        case .note:  return "note.text"
+        case .event: return "calendar"
+        }
+    }
+
+    private var detail: String {
+        switch type {
+        case .event:
+            guard let date else { return "Termin" }
+            return "\(Self.dateLabel(date)) · \(durationHours) h"
+        case .todo:  return whenLabel
+        case .note:  return "wird in den Notizen abgelegt"
+        }
+    }
+
+    static func dateLabel(_ date: Date) -> String {
+        let cal = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        if cal.isDateInToday(date) {
+            f.dateFormat = "'Heute,' HH:mm"
+        } else if cal.isDateInTomorrow(date) {
+            f.dateFormat = "'Morgen,' HH:mm"
+        } else {
+            f.dateFormat = "EEEE, d. MMM, HH:mm"
+        }
+        return f.string(from: date)
     }
 }
 

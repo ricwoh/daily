@@ -162,6 +162,67 @@ Morgen: Konzept-Inhalt direkt im Prompt mitschicken statt File-Path.
    überschneiden sich teils mit den GitHub-Issues. Klären, was dort bleibt
    (Vision/Konzept/Tagebuch) und was nach GitHub wandert.
 
+## Persistenz eingebaut (2026-08-27)
+- **Die App vergisst nichts mehr.** Aufgaben, Notizen, Termine und der Tagesplan
+  landen als JSON-Datei (`daily-data.json`) im Documents-Ordner der App und
+  werden beim Start wieder geladen. Neue Datei: `Persistence.swift`.
+- Die Datei liegt im privaten App-Bereich auf dem Gerät, **nicht** im
+  Projektordner: ein Pull in Working Copy überschreibt also nur Code, nie Daten
+  — und private Daten landen umgekehrt nie auf GitHub.
+- Gespeichert wird gebündelt eine halbe Sekunde nach der letzten Änderung
+  (sonst würde das Ziehen eines Kalenderblocks dutzendfach pro Sekunde
+  schreiben) und sofort, sobald die App in den Hintergrund geht.
+- Beispieldaten erscheinen nur noch beim allerersten Start.
+- `id` in den Modellen war `let` — damit hätte Swift beim Laden stillschweigend
+  **neue** IDs vergeben. Jetzt `var`, sonst wäre der geplante Geräte-Abgleich
+  von vornherein kaputt gewesen.
+- Wetter wird bewusst nicht gespeichert: Platzhalter bis zur Wetter-API.
+- Eine unlesbare Datei wird nicht gelöscht, sondern als
+  `daily-data-defekt-<zeit>.json` beiseitegelegt.
+
+## Geräte-Abgleich: Richtung entschieden (2026-08-27)
+Drei Varianten besprochen und in `IDEEN.md` festgehalten. Kurzfassung:
+- **Heimnetzwerk/Bluetooth (Multipeer Connectivity) wird gebaut** — kostenlos,
+  kein Entwicklerprogramm, Daten bleiben auf den eigenen Geräten.
+- **Eigener Server als Briefkasten** — Idee für später; der Hetzner-Server, der
+  hier als "wird nicht genutzt" steht, wäre dafür genau richtig.
+- **iCloud** — blockiert: kostenlose Apple ID darf iCloud nicht aktivieren, und
+  Swift Playgrounds bietet es gar nicht erst an.
+- Konflikte ohne KI: verschiedene Einträge werden beide übernommen, beim selben
+  Eintrag gewinnt der neuere und der ältere bleibt als Kopie stehen.
+
+## Nächste Schritte (aktualisiert 2026-08-27)
+1. Persistenz am iPad testen: etwas anlegen, App komplett schließen, neu öffnen.
+2. Am iPad prüfen, ob Swift Playgrounds die Berechtigung "lokales Netzwerk"
+   anbietet (Voraussetzung für den Geräte-Abgleich).
+3. Geräte-Abgleich über Multipeer Connectivity bauen.
+4. Issues #4, #5, #6 prüfen und schließen — die Features sind im Code drin.
+5. Weiter offen: echte Kalenderdaten statt `day: 0-6`, Detail-Editoren,
+   Routine-Editor, Wetter-API, KI-Klassifizierung (#2).
+
+## Spracheingabe wird eingeordnet (2026-08-27, Issue #2)
+- Bisher landete jede Schnellerfassung als Notiz (`// TODO: echte Klassifizierung`).
+  Jetzt entscheidet `CaptureClassifier.swift` aus dem Text selbst, ob daraus
+  Aufgabe, Termin oder Notiz wird — und liest bei Terminen Tag, Uhrzeit und
+  Dauer gleich mit heraus.
+- Regeln statt KI: läuft sofort, ohne Internet, ohne API-Schlüssel. Falls das
+  später ein Sprachmodell übernehmen soll, ist `classify()` die einzige Stelle,
+  die getauscht werden muss. Damit ist die offene Entscheidung "KI-Backend"
+  für dieses Feature erst mal vom Tisch.
+- Die Einordnung läuft bei jeder Textänderung, nicht mehr beim Öffnen (vorher
+  gab es zu dem Zeitpunkt noch gar keinen Text). Ein Fingertipp auf die
+  Kategorie schaltet die Automatik für diese Eingabe ab.
+- Aufgaben bekommen den erkannten Zeitpunkt statt hart "heute".
+- Geprüft: 14 Beispielsätze, alle richtig eingeordnet. Da hier kein Swift läuft,
+  wurde die Regel-Logik dafür in Python nachgebaut — das prüft die Regeln,
+  nicht den Swift-Code. Der echte Test ist das Ausprobieren am iPad.
+
+## Abgleich zwischen Geräten: geparkt (2026-08-27)
+Rico: zu viele offene Punkte gleichzeitig, erst mal ruhen lassen. Die drei
+Varianten stehen ausgearbeitet in IDEEN.md. Persistenz wurde am iPad bestätigt
+(Notiz angelegt, App geschlossen, wieder geöffnet — Notiz noch da).
+Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
+
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
 - Daten bleiben lokal (Privacy-First)

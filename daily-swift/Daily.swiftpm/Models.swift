@@ -2,8 +2,8 @@ import Foundation
 
 // MARK: - Models
 
-struct PlanEvent: Identifiable {
-    let id = UUID()
+struct PlanEvent: Identifiable, Codable {
+    var id = UUID()
     var time: String
     var end: String
     var title: String
@@ -12,16 +12,16 @@ struct PlanEvent: Identifiable {
     var now: Bool = false
 }
 
-struct TaskItem: Identifiable {
-    let id = UUID()
+struct TaskItem: Identifiable, Codable {
+    var id = UUID()
     var title: String
     var meta: String
     var done: Bool = false
     var important: Bool = false
 }
 
-struct Note: Identifiable {
-    let id = UUID()
+struct Note: Identifiable, Codable {
+    var id = UUID()
     var title: String
     var body: String
     var date: String
@@ -42,8 +42,8 @@ struct Note: Identifiable {
     }
 }
 
-struct WeatherDay: Identifiable {
-    let id = UUID()
+struct WeatherDay: Identifiable, Codable {
+    var id = UUID()
     var label: String
     var temp: Int
     var desc: String
@@ -52,8 +52,8 @@ struct WeatherDay: Identifiable {
     var rainy: Bool = false
 }
 
-struct CalEvent: Identifiable {
-    let id = UUID()
+struct CalEvent: Identifiable, Codable {
+    var id = UUID()
     var day: Int
     var startMinutes: Int
     var durationMinutes: Int

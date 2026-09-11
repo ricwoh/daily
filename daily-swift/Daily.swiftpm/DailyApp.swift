@@ -2,7 +2,7 @@ import SwiftUI
 
 // =====================================================================
 // Daily – iPad/iPhone-App für Swift Playgrounds
-// Multi-File, in-memory. UI-Referenz: daily-mockup/index.html
+// Multi-File. Daten liegen als JSON im Documents-Ordner (Persistence.swift).
 // =====================================================================
 
 @main

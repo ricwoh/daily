@@ -1,9 +1,68 @@
 import SwiftUI
 
-// MARK: - Store (in-memory)
+// MARK: - Store (lädt beim Start, speichert nach jeder Änderung)
 
 final class Store: ObservableObject {
-    @Published var events: [PlanEvent] = [
+
+    // Jede Änderung an diesen Listen stößt das Speichern an. Beim Zuweisen
+    // in init() greift didSet absichtlich nicht — sonst würde das frisch
+    // Geladene sofort wieder zurückgeschrieben.
+    @Published var events: [PlanEvent]      = [] { didSet { scheduleSave() } }
+    @Published var flexTodos: [TaskItem]    = [] { didSet { scheduleSave() } }
+    @Published var tasks: [TaskItem]        = [] { didSet { scheduleSave() } }
+    @Published var notes: [Note]            = [] { didSet { scheduleSave() } }
+    @Published var calendarEvents: [CalEvent] = [] { didSet { scheduleSave() } }
+
+    // Platzhalter bis zur Wetter-API — wird nicht gespeichert.
+    @Published var weather: [WeatherDay] = Store.demoWeather
+
+    init() {
+        if let saved = DailyStorage.load() {
+            events         = saved.events
+            flexTodos      = saved.flexTodos
+            tasks          = saved.tasks
+            notes          = saved.notes
+            calendarEvents = saved.calendarEvents
+        } else {
+            // Erster Start: Beispieldaten, damit die App nicht leer wirkt.
+            events         = Store.demoEvents
+            flexTodos      = Store.demoFlexTodos
+            tasks          = Store.demoTasks
+            notes          = Store.demoNotes
+            calendarEvents = Store.demoCalendarEvents
+        }
+    }
+
+    // MARK: - Speichern
+
+    private var saveWorkItem: DispatchWorkItem?
+
+    private var snapshot: DailyData {
+        DailyData(events: events, flexTodos: flexTodos, tasks: tasks,
+                  notes: notes, calendarEvents: calendarEvents)
+    }
+
+    /// Sammelt Änderungen kurz auf, bevor geschrieben wird. Beim Ziehen eines
+    /// Kalenderblocks feuert didSet sonst dutzendfach pro Sekunde.
+    private func scheduleSave() {
+        saveWorkItem?.cancel()
+        let data = snapshot
+        let item = DispatchWorkItem { DailyStorage.save(data) }
+        saveWorkItem = item
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5, execute: item)
+    }
+
+    /// Sofort schreiben — beim Verlassen der App, wo die halbe Sekunde
+    /// Wartezeit die letzte Änderung kosten könnte.
+    func saveNow() {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        DailyStorage.save(snapshot)
+    }
+
+    // MARK: - Beispieldaten (nur beim allerersten Start)
+
+    private static let demoEvents: [PlanEvent] = [
         PlanEvent(time: "09:00", end: "11:00", title: "Fokuszeit · Daily-App", meta: "jetzt · bis 11:00", cat: .focus, now: true),
         PlanEvent(time: "11:00", end: "11:45", title: "Sport · Kraft",          meta: "45 min · Gym",     cat: .sport),
         PlanEvent(time: "12:00", end: "12:30", title: "Mittagessen",            meta: "30 min",           cat: .meal),
@@ -12,12 +71,12 @@ final class Store: ObservableObject {
         PlanEvent(time: "14:00", end: "16:00", title: "Schul-Block: Mathe + DE", meta: "2 h · Routine",   cat: .school),
     ]
 
-    @Published var flexTodos: [TaskItem] = [
+    private static let demoFlexTodos: [TaskItem] = [
         TaskItem(title: "Steuer-Mail beantworten", meta: "erledigt · 8:42", done: true),
         TaskItem(title: "Mutter anrufen",          meta: "flexibel · heute"),
     ]
 
-    @Published var tasks: [TaskItem] = [
+    private static let demoTasks: [TaskItem] = [
         TaskItem(title: "Geschenk Oma überlegen",       meta: "Birthday Mai", important: true),
         TaskItem(title: "Steuererklärung anfangen",     meta: "Sa · 3 h geplant", important: true),
         TaskItem(title: "T-Shirts kaufen",              meta: "Voice · gestern 18:24"),
@@ -26,14 +85,14 @@ final class Store: ObservableObject {
         TaskItem(title: "Apple-Developer recherchieren", meta: "flexibel · 30 min"),
     ]
 
-    @Published var notes: [Note] = [
+    private static let demoNotes: [Note] = [
         Note(title: "Ideen Daily-App", body: "Swipe-Navigation, Voice-Button unten mittig, KI plant Abweichungen.", date: "heute · 09:12", useCount: 12, tags: ["app", "ideen"]),
         Note(title: "Buch-Notizen: Deep Work", body: "Konzentrierte Blöcke, keine Ablenkung, feste Zeiten.", date: "gestern", useCount: 9, tags: ["deepwork"]),
         Note(title: "Routine-Profil", body: "Schule Mo-Fr 8-12, Sport Di+Do 17h, Schlaf 23h.", date: "Mo", useCount: 4, tags: ["routine"]),
         Note(title: "Sprüche fürs Briefing", body: "Motivierend, kurz, kein Bla.", date: "letzte Woche", useCount: 2, tags: ["briefing"]),
     ]
 
-    @Published var weather: [WeatherDay] = [
+    private static let demoWeather: [WeatherDay] = [
         WeatherDay(label: "Heute", temp: 14, desc: "Wolkig · leichter Wind", symbol: "cloud.sun.fill", outfit: "Jacke + Pullover, keine Mütze nötig"),
         WeatherDay(label: "Morgen", temp: 11, desc: "Regen am Nachmittag", symbol: "cloud.rain.fill", outfit: "Regenjacke + feste Schuhe", rainy: true),
         WeatherDay(label: "Fr", temp: 17, desc: "Sonnig", symbol: "sun.max.fill", outfit: "T-Shirt reicht"),
@@ -43,7 +102,7 @@ final class Store: ObservableObject {
         WeatherDay(label: "Di", temp: 18, desc: "Sonnig", symbol: "sun.max.fill", outfit: "T-Shirt + Sonnenbrille"),
     ]
 
-    @Published var calendarEvents: [CalEvent] = [
+    private static let demoCalendarEvents: [CalEvent] = [
         CalEvent(day: 0, startMinutes: 8*60,  durationMinutes: 4*60, title: "Schule",   cat: .school),
         CalEvent(day: 0, startMinutes: 13*60, durationMinutes: 2*60, title: "Lernen",   cat: .focus),
         CalEvent(day: 0, startMinutes: 17*60, durationMinutes: 60,   title: "Sport",    cat: .sport),
