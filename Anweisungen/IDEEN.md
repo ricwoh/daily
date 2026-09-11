@@ -176,3 +176,52 @@ Im Test vom 2026-08-27 hieß "Dienstag" viermal "im Dienst" — die
 Spracherkennung selbst hatte es verstümmelt. Kein nachgelagerter Algorithmus
 kann das reparieren. Hier hülfe nur, die Alternativvorschläge der
 Spracherkennung anzubieten (siehe "Rückfrage bei echter Mehrdeutigkeit").
+
+## Desertant Voz vs. Apple Speech (2026-09-12)
+
+Kurz: **Voz löst Daily’s Capture-Problem nicht.** Es ist eine starke
+On-Device-Batch-ASR (Parakeet TDT 0.6B → Core ML), aber das Mic-Sheet braucht
+Live-Partialen.
+
+### Was Daily heute tut
+- `SpeechManager` (`QuickCapture.swift`): `SFSpeechRecognizer(locale: de-DE)`,
+  `SFSpeechAudioBufferRecognitionRequest.shouldReportPartialResults = true`,
+  Tap auf `AVAudioEngine.inputNode`, Level-Meter, Watchdog ohne Mic-Frames.
+- UX: Sheet startet Aufnahme, zeigt „Hört zu … · Deutsch“, schreibt live ins
+  Textfeld, stoppt bei Tastatur-Fokus.
+
+### Was Voz anbietet
+- Install: SwiftPM `https://github.com/Desert-Ant-Labs/desert-ant-core.git`
+  from `3.1.0`, Target-Produkt `Voz`.
+- API: `try await Voz()` → `transcribe(url)` / `transcribe(samples:)`; Progress
+  nur als `fractionCompleted`, **kein Partial-Text**.
+- DE: in `supportedLanguages` (`"de"`); FLEURS-Langform ~8,12 % WER (Ranking,
+  nicht reale Diktat-Qualität).
+- Größe/Latenz: ~467 MB Download; erste Spezialisierung ~20 s; danach warm
+  ~0,2 s Load; lange Dateien sehr schnell, kurze Clips zahlen trotzdem ein
+  15‑s-Fenster.
+- Lizenz: Desert Ant Source-Available 1.0 — free unter 100k MAD; Attribution;
+  kein Competing-Model-Training.
+- Telemetrie (MAD): anonyme Install-deviceId, App-/SDK-Identität, Call-Counts;
+  **keine** Audio-/Transkript-Inhalte. Zweck: Free-Tier zählen. Opt-out nur
+  Test/`DAL_USAGE_DISABLED` — Lizenz verbietet Telemetrie-Manipulation in
+  Produkten.
+
+### Vergleich für Daily
+
+| | Apple Speech (aktuell) | Desertant Voz |
+| --- | --- | --- |
+| Live-Partialen | ja | nein |
+| DE-Diktat im Sheet | passt zur UX | ungeeignet ohne Fake-Polling |
+| Bundle | System | +~467 MB |
+| Privacy Audio | Apple-Stack | on-device, plus MAD-Ping |
+| Playgrounds-Workflow | kein Extra-Paket | SPM + großer Download |
+
+### Empfehlung
+1. **Primär:** bei Apple Speech bleiben; Qualität über Alternativ-Hypothesen /
+   Rückfragen verbessern (siehe oben), nicht Engine tauschen.
+2. **Nächste echte Alternative für Live-DE:** Streaming-ASR mit Partialen und
+   `de-DE` (Kandidat: Soniqo `NemotronStreamingASR`, ~0,5–0,6 GB) — eigener
+   Eval-Schritt, nicht Voz umetikettieren.
+3. **Voz nur**, wenn Daily irgendwann ganze Sprachmemos offline nachträglich
+   transkribiert (Batch). Dann MAD/Attribution/Download-Onboarding einplanen.

@@ -227,3 +227,33 @@ Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
 - Daten bleiben lokal (Privacy-First)
 - Entwicklung/Test direkt auf dem iPad (Swift Playgrounds + Working Copy), kein Xcode nötig
+
+## Desertant Voz — Entscheidung (2026-09-12)
+**Nicht als Live-Engine für die Schnellerfassung einbauen.**
+
+Aktueller Pfad: `SpeechManager` in `QuickCapture.swift` nutzt `SFSpeechRecognizer`
+(`de-DE`) + `AVAudioEngine` mit Partial Results — genau das, was das Capture-Sheet
+braucht („Hört zu …“).
+
+Desertant Voz ([docs](https://desertant.com/docs/voz/), SwiftPM `desert-ant-core`
+≥ 3.1.0, Produkt `Voz`) ist **Batch-Transkription** (`transcribe(url)` /
+`transcribe(samples:)`), kein Streaming mit Live-Partialen. Internes „stream“
+liest nur große Dateien in Stücken. Architektur: 15‑s-Fenster, Zuschnitt an
+Pausen — Podcasts/Aufnahmen, nicht Diktat.
+
+| Kriterium | Befund |
+| --- | --- |
+| Deutsch | ja (`de`), FLEURS-WER ~8,12 % (saubere Vorlese-Audio) |
+| Live-Diktat | nein — nur finales Ergebnis nach kompletter Aufnahme |
+| Bundle | ~467 MB On-Demand-Download + ~20 s Neural-Engine-Spezialisierung |
+| Privacy | Audio bleibt lokal; SDK sendet **MAD-Telemetrie** (anonyme deviceId, Call-Counts, Bundle-ID; keine Audio-/Textinhalte). Abschalten nur für Tests via `DAL_USAGE_DISABLED`; in Apps laut Lizenz nicht manipulieren. Attribution „Powered by Desert Ant Labs“ nötig. Free bis 100k MAD/Plattform/Modell. |
+| Playgrounds | `Package.swift` ist auto-generiert — externe SPM-Deps sind im aktuellen Workflow riskant |
+
+Eine „Live“-Fassade (Audio puffern und periodisch `transcribe` aufrufen) wäre
+eine Fake-Integration und wurde bewusst nicht gebaut.
+
+**Empfehlung für Daily:** Apple Speech als Live-Engine behalten (optional später
+`requiresOnDeviceRecognition`). Wenn Apple DE-Qualität nicht reicht: echte
+Streaming-ASR mit `de-DE`-Partialen evaluieren (z. B. Soniqo Nemotron Streaming).
+Voz höchstens später für Offline-Nachverarbeitung ganzer Aufnahmen — nicht für
+das Mic-Sheet. Details: `IDEEN.md` → „Desertant Voz“.
