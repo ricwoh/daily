@@ -230,95 +230,109 @@ struct QuickCaptureSheet: View {
     @State private var type: CaptureType = .note
     @State private var eventDate = Date()
     @State private var eventDuration = 1
-    /// Vorschlag für die "Wann"-Zeile einer Aufgabe.
     @State private var suggestedWhen = "flexibel"
-    /// Sobald der Typ von Hand gewählt wurde, mischt sich die Automatik nicht mehr ein.
     @State private var typeChosenManually = false
-    /// Was die App aus der Aufnahme herausgelesen hat — bei mehreren Sätzen
-    /// auch mehrere Einträge.
     @State private var suggestions: [CaptureSuggestion] = []
-    /// Läuft, während das Gerätemodell die Eingabe nochmal anschaut.
     @State private var smartTask: Task<Void, Never>?
     @State private var usedSmartCapture = false
     @FocusState private var textFocused: Bool
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let error = speech.errorMessage {
-                    Section {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                            .font(.system(size: 13))
-                    }
-                }
-                if speech.isRecording {
-                    Section {
-                        VoiceWaveView(level: speech.level)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                }
-                if suggestions.count == 1 {
-                    Section {
-                        CapturePreviewRow(type: type,
-                                          title: suggestions[0].title,
-                                          date: type == .event ? eventDate : nil,
-                                          durationHours: eventDuration,
-                                          whenLabel: suggestedWhen)
-                    } header: {
-                        Text("Wird angelegt als")
-                    } footer: {
-                        sourceHint
-                    }
-                } else if suggestions.count > 1 {
-                    Section {
-                        ForEach(suggestions) { item in
-                            CapturePreviewRow(type: item.type,
-                                              title: item.title,
-                                              date: item.date,
-                                              durationHours: item.durationHours,
-                                              whenLabel: item.whenLabel)
+            ZStack {
+                Color.bg.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        captureHeader
+
+                        if let error = speech.errorMessage {
+                            Text(error)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.accentLight)
                         }
-                    } header: {
-                        Text("Wird angelegt als \(suggestions.count) Einträge")
-                    } footer: {
-                        sourceHint
-                    }
-                }
-                Section("Was hast du auf dem Herzen?") {
-                    TextField("Eingabe…", text: $text, axis: .vertical)
-                        .focused($textFocused)
-                        .lineLimit(3...6)
-                }
-                if suggestions.count <= 1 {
-                    Section("Kategorie") {
-                        Picker("Typ", selection: Binding(
-                            get: { type },
-                            // SwiftUI schreibt beim Aufbauen der Ansicht den
-                            // aktuellen Wert einmal zurück. Nur eine echte
-                            // Änderung zählt als Handauswahl — sonst schaltet
-                            // sich die Automatik sofort selbst ab.
-                            set: { newValue in
-                                guard newValue != type else { return }
-                                type = newValue
-                                typeChosenManually = true
+
+                        TextEditor(text: $text)
+                            .scrollContentBackground(.hidden)
+                            .focused($textFocused)
+                            .frame(minHeight: 78)
+                            .padding(11)
+                            .background(Color.bgElev)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .nocturneHairline(10)
+                            .overlay(alignment: .topLeading) {
+                                if text.isEmpty {
+                                    Text("Was hast du auf dem Herzen?")
+                                        .foregroundColor(.text3)
+                                        .padding(19)
+                                        .allowsHitTesting(false)
+                                }
                             }
-                        )) {
+
+                        if suggestions.count == 1 {
+                            CapturePreviewRow(type: type,
+                                              title: suggestions[0].title,
+                                              date: type == .event ? eventDate : nil,
+                                              durationHours: eventDuration,
+                                              whenLabel: suggestedWhen)
+                            sourceHint
+                        } else if suggestions.count > 1 {
+                            ForEach(suggestions) { item in
+                                CapturePreviewRow(type: item.type,
+                                                  title: item.title,
+                                                  date: item.date,
+                                                  durationHours: item.durationHours,
+                                                  whenLabel: item.whenLabel)
+                            }
+                            sourceHint
+                        }
+
+                        Text("LANDET ALS")
+                            .font(.system(size: 11, weight: .medium))
+                            .tracking(1.2)
+                            .foregroundColor(.text3)
+
+                        HStack(spacing: 7) {
                             ForEach(CaptureType.allCases, id: \.self) { t in
-                                Text(t.rawValue).tag(t)
+                                Button {
+                                    type = t
+                                    typeChosenManually = true
+                                } label: {
+                                    Text(t.rawValue)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundColor(type == t ? .accentLight : .text2)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(type == t ? Color.accentSoft : Color.bg)
+                                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .stroke(type == t ? Color.accent : Color.hairline, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
-                        .pickerStyle(.segmented)
-                    }
-                    if type == .event {
-                        Section("Wann") {
+
+                        Text(captureHint)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.text2)
+
+                        if type == .event && suggestions.count <= 1 {
                             DatePicker("Datum & Uhrzeit", selection: $eventDate,
                                        displayedComponents: [.date, .hourAndMinute])
+                                .tint(.accent)
                             Stepper("Dauer: \(eventDuration) h",
                                     value: $eventDuration, in: 1...4)
                         }
+
+                        NocturneOutlineButton(title: "Sichern") {
+                            save()
+                            dismiss()
+                        }
+                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .opacity(text.trimmingCharacters(in: .whitespaces).isEmpty ? 0.45 : 1)
                     }
+                    .padding(18)
                 }
             }
             .navigationTitle("Schnellerfassung")
@@ -330,66 +344,84 @@ struct QuickCaptureSheet: View {
                         dismiss()
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Sichern") {
-                        save()
-                        dismiss()
-                    }
-                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear {
-            speech.start()
-        }
-        .onChange(of: text) { _, newValue in
-            applySuggestion(for: newValue)
-        }
+        .onAppear { speech.start() }
+        .onChange(of: text) { _, newValue in applySuggestion(for: newValue) }
         .onDisappear {
             speech.stop()
             smartTask?.cancel()
         }
         .onChange(of: speech.transcript) { _, newValue in
-            if !textFocused {
-                text = newValue
-            }
+            if !textFocused { text = newValue }
         }
         .onChange(of: textFocused) { _, focused in
-            if focused {
-                speech.stop()
+            if focused { speech.stop() }
+        }
+    }
+
+    private var captureHeader: some View {
+        HStack(spacing: 14) {
+            Button {
+                if speech.isRecording { speech.stop() } else { speech.start() }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(speech.isRecording ? Color.accentSoft : Color.bg)
+                        .frame(width: 54, height: 54)
+                        .overlay(
+                            Circle().stroke(speech.isRecording ? Color.accent : Color.hairline, lineWidth: 1)
+                        )
+                    Image(systemName: speech.isRecording ? "stop.fill" : "mic.fill")
+                        .font(.system(size: 20))
+                        .foregroundColor(.accentLight)
+                }
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text(speech.isRecording
+                     ? "Hört zu … · Deutsch"
+                     : (text.isEmpty ? "Antippen und sprechen — oder tippen" : "Transkript · antippen zum Ändern"))
+                    .font(.system(size: 13))
+                    .foregroundColor(.textPrimary)
+                VoiceWaveView(level: speech.isRecording ? speech.level : 0)
             }
         }
     }
 
-    /// Ordnet den Text automatisch als Aufgabe, Termin oder Notiz ein.
-    /// Ein Fingertipp auf die Kategorie gewinnt immer gegen den Vorschlag.
-    /// Verrät beim Testen, welcher Weg das Ergebnis geliefert hat.
+    private var captureHint: String {
+        switch type {
+        case .event: return "Landet heute im Tagesband — Zeit danach im Editor anpassbar."
+        case .todo:  return "Landet im Pool und füllt die nächste passende Lücke."
+        case .note:  return "Landet in den Notizen, #tags werden erkannt."
+        }
+    }
+
     @ViewBuilder private var sourceHint: some View {
         if usedSmartCapture {
-            Label("Von Apple Intelligence auf dem Gerät geordnet",
-                  systemImage: "sparkles")
+            Label("Von Apple Intelligence auf dem Gerät geordnet", systemImage: "sparkles")
                 .font(.system(size: 11.5))
+                .foregroundColor(.text2)
         } else if SmartCapture.isAvailable {
             Text("Nach Regeln geordnet · Apple Intelligence schaut gleich nochmal drüber")
                 .font(.system(size: 11.5))
+                .foregroundColor(.text2)
         } else {
             Text("Nach Regeln geordnet")
                 .font(.system(size: 11.5))
+                .foregroundColor(.text2)
         }
     }
 
     private func applySuggestion(for input: String) {
-        // Die Regeln antworten sofort — es soll nie ein leeres Feld stehen,
-        // während das Modell nachdenkt.
         suggestions = CaptureClassifier.classifyAll(input)
         usedSmartCapture = false
         applySingleDefaults()
         scheduleSmartCapture(for: input)
     }
 
-    /// Nur bei einem einzelnen Eintrag gibt es unten die Handauswahl,
-    /// die dann Vorrang hat.
     private func applySingleDefaults() {
         guard suggestions.count == 1, !typeChosenManually,
               let first = suggestions.first else { return }
@@ -401,9 +433,6 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Fragt Apple Intelligence, wenn das Gerät es kann. Beim Diktieren ändert
-    /// sich der Text ständig, deshalb erst nach einer kurzen Pause — und jede
-    /// neue Änderung wirft die vorige Anfrage weg.
     private func scheduleSmartCapture(for input: String) {
         guard SmartCapture.isAvailable else { return }
         smartTask?.cancel()
@@ -412,7 +441,6 @@ struct QuickCaptureSheet: View {
             if Task.isCancelled { return }
             let smarter = await SmartCapture.suggestions(for: input)
             if Task.isCancelled { return }
-            // Nur übernehmen, wenn der Text inzwischen nicht weitergelaufen ist.
             guard let smarter, input == text else { return }
             suggestions = smarter
             usedSmartCapture = true
@@ -422,15 +450,10 @@ struct QuickCaptureSheet: View {
 
     private func save() {
         speech.stop()
-
-        // Mehrere Absichten in einer Aufnahme: jede einzeln anlegen.
         if suggestions.count > 1 {
             for item in suggestions { create(item) }
             return
         }
-
-        // Einzelner Eintrag: was unten im Sheet steht, gilt — auch wenn der
-        // Typ von Hand geändert oder das Datum verschoben wurde.
         let title = suggestions.first?.title ?? text
         create(CaptureSuggestion(type: type,
                                  title: title,
@@ -439,11 +462,9 @@ struct QuickCaptureSheet: View {
                                  whenLabel: suggestedWhen))
     }
 
-    /// Legt einen erkannten Eintrag an der richtigen Stelle an.
     private func create(_ item: CaptureSuggestion) {
         let title = item.title.trimmingCharacters(in: .whitespaces)
         guard !title.isEmpty else { return }
-
         switch item.type {
         case .todo:
             store.addTask(title, important: false, when: item.whenLabel)
@@ -454,7 +475,7 @@ struct QuickCaptureSheet: View {
             let date = item.date ?? Date()
             let h = cal.component(.hour, from: date)
             let m = cal.component(.minute, from: date)
-            let weekday = (cal.component(.weekday, from: date) + 5) % 7 // 0=Mo
+            let weekday = (cal.component(.weekday, from: date) + 5) % 7
             store.addCalendarEvent(
                 CalEvent(day: weekday,
                          startMinutes: max(8*60, min(20*60, h*60 + m)),
@@ -485,6 +506,7 @@ struct CapturePreviewRow: View {
                     .foregroundColor(.accent)
                 Text(title)
                     .font(.system(size: 15))
+                    .foregroundColor(.textPrimary)
                     .lineLimit(2)
                 Text(detail)
                     .font(.system(size: 12.5))

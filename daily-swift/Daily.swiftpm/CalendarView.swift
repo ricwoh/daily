@@ -46,12 +46,27 @@ struct CalendarView: View {
             ZStack {
                 Color.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
-                    Picker("Ansicht", selection: $mode) {
-                        ForEach(CalMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    HStack(spacing: 4) {
+                        ForEach(CalMode.allCases, id: \.self) { m in
+                            Button {
+                                mode = m
+                            } label: {
+                                Text(m.rawValue)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(mode == m ? .accentLight : .text3)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(mode == m ? Color.bgElev : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
+                    .padding(3)
+                    .background(Color.white.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .padding(.horizontal, Nocturne.padX)
+                    .padding(.top, 8)
 
                     Group {
                         switch mode {
@@ -65,10 +80,28 @@ struct CalendarView: View {
                             TimeboxPrototypeView()
                         }
                     }
+
+                    if mode == .week {
+                        legend
+                        Text("Kachel ziehen verschiebt den Block · Tap öffnet den Editor · Tap auf freie Fläche legt einen Termin an")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.text2)
+                            .padding(.horizontal, Nocturne.padX)
+                            .padding(.vertical, 10)
+                    }
                 }
             }
             .navigationTitle("Kalender")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    NocturneIconButton(systemName: "plus") {
+                        addDay = store.todayWeekday
+                        addStartMinutes = 15 * 60
+                        showAddEvent = true
+                    }
+                }
+            }
             .sheet(isPresented: $showAddEvent) {
                 AddEventSheet(day: addDay, startMinutes: addStartMinutes)
             }
@@ -76,6 +109,12 @@ struct CalendarView: View {
                 EventEditorSheet(event: event)
             }
         }
+    }
+
+    private var legend: some View {
+        FlowLegend(items: Category.allCases.map { ($0.label, $0.color) })
+            .padding(.horizontal, Nocturne.padX)
+            .padding(.top, 12)
     }
 
     private var weekView: some View {
@@ -92,12 +131,14 @@ struct CalendarView: View {
                 }
                 // Tages-Spalten (gleichmäßig über volle Breite)
                 ForEach(0..<7, id: \.self) { d in
+                    let isToday = d == store.todayWeekday
                     VStack(spacing: 0) {
                         Text(days[d])
-                            .font(.system(size: 13, weight: d == 2 ? .bold : .medium))
-                            .foregroundColor(d == 2 ? .accent : .text2)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(isToday ? .accentLight : .text3)
                             .frame(height: 28)
                         ZStack(alignment: .top) {
+                            (isToday ? Color.accent.opacity(0.05) : Color.clear)
                             VStack(spacing: 0) {
                                 ForEach(gridHours, id: \.self) { _ in
                                     VStack(spacing: 0) {
@@ -105,7 +146,7 @@ struct CalendarView: View {
                                             Color.clear
                                                 .frame(height: hourH / 4)
                                                 .overlay(
-                                                    Divider().background(Color.text3.opacity(slot == 0 ? 0.26 : 0.10)),
+                                                    Divider().background(Color.white.opacity(slot == 0 ? 0.10 : 0.04)),
                                                     alignment: .top
                                                 )
                                         }
@@ -464,12 +505,12 @@ struct MonthGridView: View {
             Spacer(minLength: 0)
         }
         .padding(6)
-        .frame(height: 56)
+        .frame(height: 52)
         .background(isToday ? Color.accentSoft : Color.bgElev)
-        .cornerRadius(7)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(isToday ? Color.accent : Color.text3.opacity(0.18), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(isToday ? Color.accent : Color.hairline, lineWidth: 1)
         )
         .contentShape(Rectangle())
     }
@@ -624,5 +665,45 @@ struct EventEditorSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+struct FlowLegend: View {
+    let items: [(String, Color)]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            FlexibleLegend(items: items)
+        }
+    }
+}
+
+private struct FlexibleLegend: View {
+    let items: [(String, Color)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Zwei Zeilen à max. 3–4 Einträgen, ohne Lazy-Layout-Magie.
+            HStack(spacing: 14) {
+                ForEach(Array(items.prefix(3).enumerated()), id: \.offset) { _, item in
+                    legendItem(item.0, item.1)
+                }
+            }
+            HStack(spacing: 14) {
+                ForEach(Array(items.dropFirst(3).enumerated()), id: \.offset) { _, item in
+                    legendItem(item.0, item.1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func legendItem(_ label: String, _ color: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundColor(.text2)
+        }
     }
 }

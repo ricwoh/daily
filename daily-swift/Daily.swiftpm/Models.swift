@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // MARK: - Models
 
@@ -65,4 +66,45 @@ struct CalEvent: Identifiable, Codable {
     var startLabel: String { String(format: "%02d:%02d", startHour, startMinute) }
     var endMinutes: Int { startMinutes + durationMinutes }
     var endLabel: String { String(format: "%02d:%02d", endMinutes / 60, endMinutes % 60) }
+}
+
+struct RoutineRow: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var meta: String
+    var cat: Category
+    var on: Bool
+}
+
+struct PlanGap: Identifiable, Equatable {
+    var id = UUID()
+    var day: Int
+    var startMinutes: Int
+    var lengthMinutes: Int
+}
+
+enum PlanBandKind {
+    case gap(PlanGap)
+    case event(CalEvent)
+}
+
+struct PlanBandItem: Identifiable {
+    let id: String
+    let kind: PlanBandKind
+    let timeLabel: String
+    let isNow: Bool
+    let dot: Color
+
+    init(kind: PlanBandKind, timeLabel: String, isNow: Bool, dot: Color) {
+        switch kind {
+        case .gap(let gap):
+            self.id = "gap-\(gap.day)-\(gap.startMinutes)-\(gap.lengthMinutes)"
+        case .event(let ev):
+            self.id = "ev-\(ev.id.uuidString)"
+        }
+        self.kind = kind
+        self.timeLabel = timeLabel
+        self.isNow = isNow
+        self.dot = dot
+    }
 }
