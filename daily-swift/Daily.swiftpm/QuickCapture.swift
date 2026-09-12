@@ -280,7 +280,8 @@ final class SpeechManager: ObservableObject {
         let na = normalizeWords(a)
         let nb = normalizeWords(b)
         if na.isEmpty || nb.isEmpty { return false }
-        if nb.hasPrefix(na) || na.hasPrefix(nb) { return false }
+        // [String] hat kein hasPrefix — starts(with:) für Wort-Sequenzen.
+        if nb.starts(with: na) || na.starts(with: nb) { return false }
         let shared = zip(na, nb).prefix(while: { $0 == $1 }).count
         if shared >= 2, shared >= min(na.count, nb.count) / 2 { return false }
         return true
