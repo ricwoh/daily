@@ -15,7 +15,8 @@ import Foundation
 // die getauscht werden muss.
 
 struct CaptureSuggestion: Identifiable {
-    let id = UUID()
+    /// Stabil über Regel- und KI-Nachzug hinweg — Segmente nicht neu erzeugen.
+    let id: UUID
     var type: CaptureType
     /// Der Text, der als Titel gespeichert wird — ohne Einleitung
     /// wie "Notiz an mich".
@@ -25,6 +26,24 @@ struct CaptureSuggestion: Identifiable {
     var durationHours: Int
     /// Passt zu den Auswahlmöglichkeiten in der Aufgaben-Ansicht.
     var whenLabel: String
+    /// Roher Segment-Text (Spracherkennung), für async KI nur dieses Segment.
+    var rawSpoken: String
+
+    init(id: UUID = UUID(),
+         type: CaptureType,
+         title: String,
+         date: Date? = nil,
+         durationHours: Int = 1,
+         whenLabel: String = "flexibel",
+         rawSpoken: String = "") {
+        self.id = id
+        self.type = type
+        self.title = title
+        self.date = date
+        self.durationHours = durationHours
+        self.whenLabel = whenLabel
+        self.rawSpoken = rawSpoken.isEmpty ? title : rawSpoken
+    }
 }
 
 enum CaptureClassifier {
@@ -84,6 +103,15 @@ enum CaptureClassifier {
         "abend": 19, "abends": 19, "nacht": 21, "nachts": 21,
     ]
 
+    /// Soziale Hinweise: helfen gegen To-Do, wenn klar ein Treffen gemeint ist.
+    /// Keine Default-Uhrzeit für „morgen“ hier — das bleibt dem bestehenden Tag-Pfad.
+    private static let meetingCues: [String] = [
+        "verabredet", "treffen", "treffe", "meeting", "besprechung",
+    ]
+    private static let placePrepositions: Set<String> = [
+        "im", "in", "am", "beim", "bei", "aufs", "auf", "zum", "zur",
+    ]
+
     /// "morgens um 8" bleibt 8 Uhr.
     private static let morningWords: Set<String> = [
         "früh", "morgens", "vormittag", "vormittags",
@@ -104,19 +132,22 @@ enum CaptureClassifier {
         let text = raw.lowercased()
         let words = tokenize(text)
         let title = cleanedTitle(raw)
+        let spoken = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !words.isEmpty else {
-            return CaptureSuggestion(type: .note, title: raw, date: nil, durationHours: 1, whenLabel: "flexibel")
+            return CaptureSuggestion(type: .note, title: raw, date: nil, durationHours: 1,
+                                     whenLabel: "flexibel", rawSpoken: spoken)
         }
 
         let day = dayOffset(words: words, now: now, calendar: calendar)
         let duration = durationHours(words: words)
+        let meeting = looksLikeMeeting(text: text, words: words)
 
         // Eine ausdrückliche Notiz-Ankündigung schlägt alles andere — auch eine
         // Uhrzeit, denn "Notiz: Zug fährt um 10" ist keine Verabredung.
         if let noteHit = firstIndexOfPhrase(notePhrases, in: text, words: words), noteHit <= 2 {
             return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
-                                     whenLabel: whenLabel(for: day))
+                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
         }
 
         // Eine echte Uhrzeit ist das stärkste Zeichen für einen Termin.
@@ -124,14 +155,24 @@ enum CaptureClassifier {
             let date = resolveDate(raw: raw, dayOffset: day, hour: time.hour,
                                    minute: time.minute, now: now, calendar: calendar)
             return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
-                                     whenLabel: whenLabel(for: day ?? 0))
+                                     whenLabel: whenLabel(for: day ?? 0), rawSpoken: spoken)
+        }
+
+        // Treffen mit Tag: lieber Termin als To-Do („morgen mit X im Park“).
+        // Uhrzeit nur wenn genannt — kein neuer Default-Clock-Pfad für „morgen“.
+        if meeting, let day, !looksLikeTodo(text: text, words: words, original: raw) {
+            let hour = dayPartHour(words: words) ?? 9
+            let date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: 0,
+                                   now: now, calendar: calendar)
+            return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
+                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
         }
 
         // Ohne Uhrzeit gewinnt die Aufgabe: "Morgen früh Milch kaufen" ist
         // eine Aufgabe für morgen, keine Verabredung.
         if looksLikeTodo(text: text, words: words, original: raw) {
             return CaptureSuggestion(type: .todo, title: title, date: nil, durationHours: duration,
-                                     whenLabel: whenLabel(for: day))
+                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
         }
 
         // Nur ein Tag genannt, kein Verb: "Montag Zahnarzt" → Termin.
@@ -140,11 +181,21 @@ enum CaptureClassifier {
             let date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: 0,
                                    now: now, calendar: calendar)
             return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
-                                     whenLabel: whenLabel(for: day))
+                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
         }
 
         return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
-                                 whenLabel: "flexibel")
+                                 whenLabel: "flexibel", rawSpoken: spoken)
+    }
+
+    /// "mit Anna im Park", "Treffen mit…" — Termin-Kontext (ohne Silence/Timer).
+    private static func looksLikeMeeting(text: String, words: [String]) -> Bool {
+        if meetingCues.contains(where: { text.contains($0) }) { return true }
+        guard let mitIdx = words.firstIndex(of: "mit"), mitIdx + 1 < words.count else {
+            return false
+        }
+        let after = words[(mitIdx + 1)...]
+        return after.contains(where: { placePrepositions.contains($0) })
     }
 
     /// Löst eine Zeitangabe wie "morgen 13:30" oder "Freitag 17:45" auf.
@@ -616,13 +667,31 @@ enum CaptureClassifier {
     }
 
     /// Der übliche Weg von außen: Aufnahme rein, fertige Einträge raus.
+    /// Für Live-Segmente lieber `classify` — ein Segment = ein Eintrag.
     static func classifyAll(_ raw: String,
                             now: Date = Date(),
                             calendar: Calendar = .current) -> [CaptureSuggestion] {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return [] }
-        let items = splitIntoSegments(trimmed).map { classify($0, now: now, calendar: calendar) }
+        let items = splitIntoSegments(trimmed).map { segment -> CaptureSuggestion in
+            var item = classify(segment, now: now, calendar: calendar)
+            // rawSpoken bleibt der Segment-Text, nicht der Gesamtrohstring.
+            if item.rawSpoken.isEmpty { item.rawSpoken = segment }
+            return item
+        }
         return exclusivePerSegment(items)
+    }
+
+    /// Ein gesprochenes Segment → genau ein Draft (kein Split, kein Listen-Wipe).
+    static func classifySegment(_ raw: String,
+                                now: Date = Date(),
+                                calendar: Calendar = .current) -> CaptureSuggestion? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var item = classify(trimmed, now: now, calendar: calendar)
+        item.rawSpoken = trimmed
+        // Einzelnes Segment: To-Do schlägt Notiz (nie beide).
+        return exclusivePerSegment([item]).first
     }
 
     /// Pro Absicht genau ein Typ: wenn Text schon To-Do ist, keine Notiz dazu.

@@ -86,6 +86,59 @@ enum SmartCapture {
         #endif
     }
 
+    /// Verfeinert genau ein Segment. Behält `preserving.id`, wipet keine Geschwister.
+    /// Hot-Path: Aufrufer awaiten das nie für Mic/UI/Speichern.
+    static func refineSegment(_ raw: String,
+                              preserving draft: CaptureSuggestion,
+                              now: Date = Date()) async -> CaptureSuggestion? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), isAvailable else { return nil }
+
+        let rules = [CaptureClassifier.classifySegment(trimmed, now: now) ?? draft]
+
+        do {
+            let session = LanguageModelSession()
+            let result = try await session.respond(to: prompt(for: trimmed, now: now),
+                                                   generating: CapturedItems.self)
+            let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
+            // Nur erstes Item — ein gesprochenes Segment, keine Session-Liste.
+            let one = items.prefix(1).map { $0 }
+            var merged = reconcile(ai: Array(one), rules: rules, original: trimmed, now: now)
+            merged = CaptureClassifier.exclusivePerSegment(merged)
+            guard var first = merged.first else { return nil }
+            first = CaptureSuggestion(id: draft.id,
+                                      type: first.type,
+                                      title: first.title,
+                                      date: first.date ?? draft.date,
+                                      durationHours: first.durationHours,
+                                      whenLabel: first.whenLabel,
+                                      rawSpoken: draft.rawSpoken.isEmpty ? trimmed : draft.rawSpoken)
+            // Uhrzeiten aus Regel-Draft nachziehen, falls KI sie stripped.
+            if first.date == nil, let draftDate = draft.date {
+                first.date = draftDate
+                first.whenLabel = draft.whenLabel
+                if first.type == .note, draft.type == .event { first.type = .event }
+            }
+            if CaptureClassifier.clockTime(in: trimmed) != nil,
+               first.date == nil,
+               let restored = CaptureClassifier.date(from: trimmed, now: now) {
+                first.date = restored
+                if first.type == .note { first.type = .event }
+                first.whenLabel = whenLabel(for: first.date, now: now)
+            }
+            return first
+        } catch {
+            print("Daily: Segment-Verfeinerung fehlgeschlagen – \(error)")
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
     // MARK: Prompt
 
     private static func prompt(for text: String, now: Date) -> String {

@@ -4,6 +4,9 @@ import AVFoundation
 
 // MARK: - Schnellerfassung (Mic-Button)
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
+//
+// Pause steuert NICHTS: kein Silence-Timer, kein Segment-Commit, kein Clear.
+// SFSpeech ersetzt bestTranscription nach Pause — deshalb app-seitig akkumulieren.
 
 /// Hält die aktuelle Recognition-Request für den Audio-Tap (nicht MainActor-gebunden).
 private final class SpeechRequestBox: @unchecked Sendable {
@@ -12,6 +15,7 @@ private final class SpeechRequestBox: @unchecked Sendable {
 
 @MainActor
 final class SpeechManager: ObservableObject {
+    /// Wachsendes Session-Transkript über Pausen hinweg (finalized + aktueller Partial).
     @Published var transcript = ""
     /// Weitere Lesarten der Spracherkennung (ohne bestTranscription) — für Rückfragen.
     @Published var transcriptionAlternatives: [String] = []
@@ -31,10 +35,10 @@ final class SpeechManager: ObservableObject {
     private var hasInputTap = false
     private var wantsRecording = false
     private var receivedAudioFrames = false
-    /// Abgeschlossene Äußerungen dieser Session — überleben SFSpeech-Pausen/Neustarts.
-    private var committedTranscript = ""
-    /// Verhindert, dass leere Partial-Results nach einer Pause den Text löschen.
-    private var lastNonemptyHypothesis = ""
+    /// Abgeschlossene Äußerungen (nach isFinal) — überleben Recognizer-Neustarts.
+    private var finalizedPrefix = ""
+    /// Partial der laufenden Recognition-Task (SFSpeech ersetzt das bei neuer Äußerung).
+    private var currentHypothesis = ""
     private var isRestartingRecognition = false
     /// Verwirft Callbacks einer abgelösten Recognition-Task nach Pause-Neustart.
     private var recognitionGeneration = 0
@@ -57,6 +61,8 @@ final class SpeechManager: ObservableObject {
     func stop() {
         wantsRecording = false
         isRestartingRecognition = false
+        // Offenen Partial noch in den Prefix falten — nichts löschen.
+        foldCurrentHypothesisIntoPrefix()
         finishRecording(cancelTask: true)
     }
 
@@ -116,13 +122,11 @@ final class SpeechManager: ObservableObject {
             return
         }
 
-        // Engine/Tap nur hart stoppen, wenn wir neu starten — nicht den
-        // committed Text einer laufenden Session löschen.
         tearDownRecognition(cancelTask: true, stopEngine: true)
         recognitionGeneration += 1
         if resetSession {
-            committedTranscript = ""
-            lastNonemptyHypothesis = ""
+            finalizedPrefix = ""
+            currentHypothesis = ""
             transcript = ""
             transcriptionAlternatives = []
         }
@@ -132,7 +136,6 @@ final class SpeechManager: ObservableObject {
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
-            // .default statt .measurement: zuverlässigeres Mikrofon-Routing auf dem iPad
             try audioSession.setCategory(.record, mode: .default, options: [.duckOthers])
             try audioSession.setActive(true)
 
@@ -184,12 +187,10 @@ final class SpeechManager: ObservableObject {
         }
     }
 
-    /// Startet nur die SFSpeech-Anfrage neu — Engine und committed Text bleiben.
+    /// Nur Recognition-Task neu — Engine + akkumuliertes Transkript bleiben.
     private func startRecognitionTask(with recognizer: SFSpeechRecognizer) {
         let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
         recognitionRequest.shouldReportPartialResults = true
-        // On-Device, wenn das Gerät es für de-DE kann — spart Latenz/Netz,
-        // bremst die UI nicht (läuft im Speech-Callback).
         let onDevice = recognizer.supportsOnDeviceRecognition
         prefersOnDevice = onDevice
         if onDevice {
@@ -208,7 +209,6 @@ final class SpeechManager: ObservableObject {
                     let best = result.bestTranscription.formattedString
                     self.applyHypothesis(best, isFinal: result.isFinal)
 
-                    // Nur finale Alternativen — sonst flackert die Liste beim Diktieren.
                     if result.isFinal {
                         let alts = result.transcriptions
                             .map(\.formattedString)
@@ -222,10 +222,10 @@ final class SpeechManager: ObservableObject {
                     }
                 }
 
-                // SFSpeech beendet die Task nach einer Sprechpause (isFinal).
-                // Session soll weiterlaufen: Segment committen, Task neu starten,
-                // committed Text und UI-Vorschau behalten.
+                // isFinal = SFSpeech-Utterance-Ende. Transkript behalten, Task neu —
+                // KEIN Segment-Commit, KEIN Clear der Session.
                 if result?.isFinal == true {
+                    self.foldCurrentHypothesisIntoPrefix()
                     if self.wantsRecording {
                         self.restartRecognitionAfterUtterance()
                     } else {
@@ -235,7 +235,7 @@ final class SpeechManager: ObservableObject {
                 }
 
                 if error != nil {
-                    // Leere/Abort-Fehler nach Pause: Text behalten, ggf. neu anbinden.
+                    self.foldCurrentHypothesisIntoPrefix()
                     if self.wantsRecording {
                         self.restartRecognitionAfterUtterance()
                     } else {
@@ -247,28 +247,39 @@ final class SpeechManager: ObservableObject {
         }
     }
 
-    /// Partial/Final in die Session schreiben — nie committed Segmente löschen.
+    /// Partial/Final in Session-Transkript schreiben. Leere Recognizer-Texte
+    /// dürfen den akkumulierten Text nie überschreiben.
     private func applyHypothesis(_ best: String, isFinal: Bool) {
         let trimmed = best.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Leere Partials nach Pause würden sonst Notiz + Vorschau platt machen.
         if trimmed.isEmpty && !isFinal {
-            transcript = Self.join(committed: committedTranscript, current: lastNonemptyHypothesis)
+            publishTranscript()
             return
         }
 
         if !trimmed.isEmpty {
-            lastNonemptyHypothesis = trimmed
+            currentHypothesis = trimmed
         }
+        publishTranscript()
+    }
 
-        let current = trimmed.isEmpty ? lastNonemptyHypothesis : trimmed
-        transcript = Self.join(committed: committedTranscript, current: current)
-
-        if isFinal {
-            committedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            lastNonemptyHypothesis = ""
-            transcript = committedTranscript
+    private func foldCurrentHypothesisIntoPrefix() {
+        let combined = Self.join(committed: finalizedPrefix, current: currentHypothesis)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !combined.isEmpty {
+            finalizedPrefix = combined
         }
+        currentHypothesis = ""
+        publishTranscript()
+    }
+
+    private func publishTranscript() {
+        let combined = Self.join(committed: finalizedPrefix, current: currentHypothesis)
+        // Nie absichtlich leeren, wenn wir schon Text hatten (Wipe-Schutz).
+        if combined.isEmpty, !transcript.isEmpty {
+            return
+        }
+        transcript = combined
     }
 
     private static func join(committed: String, current: String) -> String {
@@ -276,6 +287,8 @@ final class SpeechManager: ObservableObject {
         let right = current.trimmingCharacters(in: .whitespacesAndNewlines)
         if left.isEmpty { return right }
         if right.isEmpty { return left }
+        // Vermeidet Doppel-Anhängen, falls Final schon im Prefix steckt.
+        if left.hasSuffix(right) { return left }
         return left + " " + right
     }
 
@@ -286,7 +299,6 @@ final class SpeechManager: ObservableObject {
         }
         isRestartingRecognition = true
         recognitionGeneration += 1
-        // Nur Recognition-Task/Request beenden — Engine + Tap + committed bleiben.
         request?.endAudio()
         request = nil
         task?.cancel()
@@ -366,20 +378,21 @@ struct QuickCaptureSheet: View {
     @Environment(\.dismiss) var dismiss
 
     @StateObject private var speech = SpeechManager()
+    /// Wachsendes Session-Transkript (Diktat + Tippen).
     @State private var text = ""
     @State private var type: CaptureType = .note
     @State private var eventDate = Date()
     @State private var eventDuration = 1
-    /// Vorschlag für die "Wann"-Zeile einer Aufgabe.
     @State private var suggestedWhen = "flexibel"
-    /// Sobald der Typ von Hand gewählt wurde, mischt sich die Automatik nicht mehr ein.
     @State private var typeChosenManually = false
-    /// Was die App aus der Aufnahme herausgelesen hat — bei mehreren Sätzen
-    /// auch mehrere Einträge.
+    /// Inhaltsbasierte Draft-Karten (Sätze/Konjunktionen/Typwechsel) — nie Silence.
     @State private var suggestions: [CaptureSuggestion] = []
-    /// Läuft, während das Gerätemodell die Eingabe nochmal anschaut.
-    @State private var smartTask: Task<Void, Never>?
+    /// Segmente, die schon von KI verfeinert wurden (Sibling-Wipe verhindern).
+    @State private var refinedIDs: Set<UUID> = []
+    @State private var smartTasks: [UUID: Task<Void, Never>] = [:]
+    @State private var refiningIDs: Set<UUID> = []
     @State private var usedSmartCapture = false
+    @State private var classifyTask: Task<Void, Never>?
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -405,7 +418,8 @@ struct QuickCaptureSheet: View {
                                           title: suggestions[0].title,
                                           date: type == .event ? eventDate : nil,
                                           durationHours: eventDuration,
-                                          whenLabel: suggestedWhen)
+                                          whenLabel: suggestedWhen,
+                                          refining: refiningIDs.contains(suggestions[0].id))
                     } header: {
                         Text("Wird angelegt als")
                     } footer: {
@@ -418,7 +432,8 @@ struct QuickCaptureSheet: View {
                                               title: item.title,
                                               date: item.date,
                                               durationHours: item.durationHours,
-                                              whenLabel: item.whenLabel)
+                                              whenLabel: item.whenLabel,
+                                              refining: refiningIDs.contains(item.id))
                         }
                     } header: {
                         Text("Wird angelegt als \(suggestions.count) Einträge")
@@ -429,10 +444,8 @@ struct QuickCaptureSheet: View {
                 Section("Was hast du auf dem Herzen?") {
                     TextField("Eingabe…", text: $text, axis: .vertical)
                         .focused($textFocused)
-                        .lineLimit(3...6)
+                        .lineLimit(3...8)
                 }
-                // Alternativ-Lesarten der Spracherkennung — nur nach Final, optional antippen.
-                // Blockiert Speichern/Mic nicht; Regeln + SmartCapture laufen weiter async.
                 if !speech.isRecording, !speech.transcriptionAlternatives.isEmpty {
                     Section {
                         ForEach(speech.transcriptionAlternatives, id: \.self) { alt in
@@ -458,10 +471,6 @@ struct QuickCaptureSheet: View {
                     Section("Kategorie") {
                         Picker("Typ", selection: Binding(
                             get: { type },
-                            // SwiftUI schreibt beim Aufbauen der Ansicht den
-                            // aktuellen Wert einmal zurück. Nur eine echte
-                            // Änderung zählt als Handauswahl — sonst schaltet
-                            // sich die Automatik sofort selbst ab.
                             set: { newValue in
                                 guard newValue != type else { return }
                                 type = newValue
@@ -507,16 +516,17 @@ struct QuickCaptureSheet: View {
             speech.start()
         }
         .onChange(of: text) { _, newValue in
-            applySuggestion(for: newValue)
+            scheduleContentClassify(for: newValue)
         }
         .onDisappear {
             speech.stop()
-            smartTask?.cancel()
+            classifyTask?.cancel()
+            for (_, task) in smartTasks { task.cancel() }
+            smartTasks.removeAll()
         }
         .onChange(of: speech.transcript) { _, newValue in
-            // Nie leeren Partial nach Pause in die Notiz übernehmen — sonst
-            // verschwinden schon erkannte Segmente/Vorschau-Einträge.
             guard !textFocused else { return }
+            // Wipe-Schutz: leeren Recognizer-Stand nie über Session-Text legen.
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { return }
             text = newValue
@@ -528,15 +538,12 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Ordnet den Text automatisch als Aufgabe, Termin oder Notiz ein.
-    /// Ein Fingertipp auf die Kategorie gewinnt immer gegen den Vorschlag.
-    /// Verrät beim Testen, welcher Weg das Ergebnis geliefert hat.
     @ViewBuilder private var sourceHint: some View {
         if usedSmartCapture {
             Label("Von Apple Intelligence auf dem Gerät geordnet",
                   systemImage: "sparkles")
                 .font(.system(size: 11.5))
-        } else if SmartCapture.isAvailable {
+        } else if !refiningIDs.isEmpty || SmartCapture.isAvailable {
             Text("Nach Regeln geordnet · Apple Intelligence schaut gleich nochmal drüber")
                 .font(.system(size: 11.5))
         } else {
@@ -545,21 +552,100 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    private func applySuggestion(for input: String) {
-        // Die Regeln antworten sofort — es soll nie ein leeres Feld stehen,
-        // während das Modell nachdenkt. Bestehende Vorschläge nur ersetzen,
-        // wenn Regeln etwas liefern (nicht bei kurzzeitig leerem Partial).
-        let rules = CaptureClassifier.classifyAll(input)
-        if !rules.isEmpty || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            suggestions = rules
-            usedSmartCapture = false
-            applySingleDefaults()
+    /// Inhaltsbasiertes Splitten (Sätze, „und dann“, Typwechsel) — keine Timer.
+    private func scheduleContentClassify(for input: String) {
+        classifyTask?.cancel()
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            // Nur bei wirklich leerem User-Text leeren — nicht bei Speech-Glitch.
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                suggestions = []
+                refinedIDs.removeAll()
+            }
+            return
         }
-        scheduleSmartCapture(for: input)
+        // Regeln sofort (Hot-Path).
+        applyRules(CaptureClassifier.classifyAll(trimmed), fullText: trimmed)
+        // Leicht entprellt für KI — blockiert Mic/UI nicht.
+        classifyTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if Task.isCancelled { return }
+            guard input == text else { return }
+            refineNewSegments()
+        }
     }
 
-    /// Nur bei einem einzelnen Eintrag gibt es unten die Handauswahl,
-    /// die dann Vorrang hat.
+    /// Merged Regel-Vorschläge stabil per Rohtext — Sibling-Karten bleiben erhalten.
+    private func applyRules(_ rules: [CaptureSuggestion], fullText: String) {
+        guard !rules.isEmpty else { return }
+
+        var next: [CaptureSuggestion] = []
+        var seenRefined = refinedIDs
+        for rule in rules {
+            if let prior = suggestions.first(where: { Self.sameUtterance($0, rule) }) {
+                if refinedIDs.contains(prior.id) {
+                    // KI-Verfeinerung behalten; Uhrzeit aus Regeln nachziehen falls nötig.
+                    var kept = prior
+                    if kept.date == nil, let ruleDate = rule.date {
+                        kept.date = ruleDate
+                        kept.whenLabel = rule.whenLabel
+                        if kept.type == .note { kept.type = rule.type }
+                    } else if CaptureClassifier.clockTime(in: rule.rawSpoken) != nil,
+                              CaptureClassifier.clockTime(in: kept.title) == nil,
+                              let ruleDate = rule.date {
+                        kept.date = ruleDate
+                        kept.whenLabel = rule.whenLabel
+                        if kept.type != .event, rule.type == .event { kept.type = .event }
+                    }
+                    kept.rawSpoken = rule.rawSpoken.isEmpty ? kept.rawSpoken : rule.rawSpoken
+                    next.append(kept)
+                } else {
+                    next.append(CaptureSuggestion(id: prior.id,
+                                                  type: rule.type,
+                                                  title: rule.title,
+                                                  date: rule.date,
+                                                  durationHours: rule.durationHours,
+                                                  whenLabel: rule.whenLabel,
+                                                  rawSpoken: rule.rawSpoken))
+                }
+            } else {
+                next.append(rule)
+            }
+        }
+        // Verwaiste refined-IDs aufräumen.
+        let liveIDs = Set(next.map(\.id))
+        seenRefined = seenRefined.intersection(liveIDs)
+        refinedIDs = seenRefined
+        suggestions = next
+        if suggestions.count == 1 {
+            applySingleDefaults()
+        }
+        _ = fullText
+    }
+
+    private static func sameUtterance(_ a: CaptureSuggestion, _ b: CaptureSuggestion) -> Bool {
+        let ar = normalize(a.rawSpoken.isEmpty ? a.title : a.rawSpoken)
+        let br = normalize(b.rawSpoken.isEmpty ? b.title : b.rawSpoken)
+        if ar.isEmpty || br.isEmpty { return false }
+        if ar == br { return true }
+        if ar.contains(br) || br.contains(ar) { return true }
+        return normalize(a.title) == normalize(b.title)
+    }
+
+    private static func normalize(_ s: String) -> String {
+        s.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .joined(separator: " ")
+    }
+
+    private func refineNewSegments() {
+        guard SmartCapture.isAvailable else { return }
+        for item in suggestions where !refinedIDs.contains(item.id) {
+            scheduleSmartCapture(for: item)
+        }
+    }
+
     private func applySingleDefaults() {
         guard suggestions.count == 1, !typeChosenManually,
               let first = suggestions.first else { return }
@@ -571,50 +657,70 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Fragt Apple Intelligence früh mit, schon während des Sprechens.
-    /// Debounce ist kurz; Regeln bleiben sichtbar. Speichern wartet nie.
-    private func scheduleSmartCapture(for input: String) {
+    /// KI nur für dieses Segment — ersetzt nie die ganze Liste.
+    private func scheduleSmartCapture(for draft: CaptureSuggestion) {
         guard SmartCapture.isAvailable else { return }
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 3 else { return }
-        smartTask?.cancel()
-        smartTask = Task { @MainActor in
-            // Früh anbinden (Hot-Path bleibt Regeln); nicht erst nach langer Pause.
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            if Task.isCancelled { return }
-            let smarter = await SmartCapture.suggestions(for: input)
-            if Task.isCancelled { return }
-            // Nur übernehmen, wenn der Text inzwischen nicht weitergelaufen ist.
-            guard let smarter, !smarter.isEmpty, input == text else { return }
-            suggestions = smarter
-            usedSmartCapture = true
-            applySingleDefaults()
+        let id = draft.id
+        let raw = draft.rawSpoken.isEmpty ? draft.title : draft.rawSpoken
+        guard raw.count >= 3 else { return }
+        smartTasks[id]?.cancel()
+        refiningIDs.insert(id)
+        smartTasks[id] = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if Task.isCancelled {
+                refiningIDs.remove(id)
+                return
+            }
+            let smarter = await SmartCapture.refineSegment(raw, preserving: draft)
+            if Task.isCancelled {
+                refiningIDs.remove(id)
+                return
+            }
+            refiningIDs.remove(id)
+            guard let smarter else { return }
+            if let idx = suggestions.firstIndex(where: { $0.id == id }) {
+                suggestions[idx] = smarter
+                refinedIDs.insert(id)
+                usedSmartCapture = true
+                if suggestions.count == 1 {
+                    applySingleDefaults()
+                }
+            }
+            smartTasks[id] = nil
         }
     }
 
     private func save() {
-        // Hot-Path: sofort sichern. SmartCapture-Task wird verworfen, nie abgewartet.
-        smartTask?.cancel()
-        smartTask = nil
+        for (_, task) in smartTasks { task.cancel() }
+        smartTasks.removeAll()
+        classifyTask?.cancel()
+        refiningIDs.removeAll()
         speech.stop()
 
-        // Mehrere Absichten in einer Aufnahme: jede einzeln anlegen.
-        if suggestions.count > 1 {
-            for item in suggestions { create(item) }
+        // Final: gesamtes Transkript inhaltsbasiert splitten (Fallback falls Live noch 1 Karte).
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var items = suggestions
+        if items.isEmpty, !trimmed.isEmpty {
+            items = CaptureClassifier.classifyAll(trimmed)
+        } else if items.count == 1, !trimmed.isEmpty {
+            let split = CaptureClassifier.classifyAll(trimmed)
+            if split.count > 1 { items = split }
+        }
+
+        if items.count > 1 {
+            for item in items { create(item) }
             return
         }
 
-        // Einzelner Eintrag: was unten im Sheet steht, gilt — auch wenn der
-        // Typ von Hand geändert oder das Datum verschoben wurde.
-        let title = suggestions.first?.title ?? text
+        let title = items.first?.title ?? text
         create(CaptureSuggestion(type: type,
                                  title: title,
                                  date: eventDate,
                                  durationHours: eventDuration,
-                                 whenLabel: suggestedWhen))
+                                 whenLabel: suggestedWhen,
+                                 rawSpoken: trimmed))
     }
 
-    /// Legt einen erkannten Eintrag an der richtigen Stelle an.
     private func create(_ item: CaptureSuggestion) {
         let title = item.title.trimmingCharacters(in: .whitespaces)
         guard !title.isEmpty else { return }
@@ -640,13 +746,13 @@ struct QuickCaptureSheet: View {
     }
 }
 
-/// Zeigt beim Sprechen live, was aus der Eingabe wird — bevor gesichert wird.
 struct CapturePreviewRow: View {
     let type: CaptureType
     let title: String
     let date: Date?
     let durationHours: Int
     let whenLabel: String
+    var refining: Bool = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -655,9 +761,16 @@ struct CapturePreviewRow: View {
                 .foregroundColor(.accent)
                 .frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
-                Text(type.rawValue.uppercased())
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.accent)
+                HStack(spacing: 6) {
+                    Text(type.rawValue.uppercased())
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.accent)
+                    if refining {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10))
+                            .foregroundColor(.text2)
+                    }
+                }
                 Text(title)
                     .font(.system(size: 15))
                     .lineLimit(2)
