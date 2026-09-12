@@ -101,7 +101,8 @@ enum SmartCapture {
 
         do {
             let session = LanguageModelSession()
-            let result = try await session.respond(to: prompt(for: trimmed, now: now),
+            // Segment-Prompt: genau eine Absicht — Session-Split bleibt Regel-Sache.
+            let result = try await session.respond(to: segmentPrompt(for: trimmed, now: now),
                                                    generating: CapturedItems.self)
             let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
             // Nur erstes Item — ein gesprochenes Segment, keine Session-Liste.
@@ -128,6 +129,13 @@ enum SmartCapture {
                 first.date = restored
                 if first.type == .note { first.type = .event }
                 first.whenLabel = whenLabel(for: first.date, now: now)
+            }
+            // Typ-Schutz: Regel-Termin/Notiz nicht durch KI zu einem To-Do kollabieren,
+            // wenn der Segment-Rohtext klar Termin/Erzählung ist.
+            if draft.type != .todo, first.type == .todo, rules.first?.type == draft.type {
+                first.type = draft.type
+                first.date = first.date ?? draft.date
+                first.whenLabel = draft.whenLabel
             }
             return first
         } catch {
@@ -172,6 +180,8 @@ enum SmartCapture {
         - Enthält der Text nur eine Absicht, gib genau einen Eintrag zurück.
         - "check" allein ohne Checkbox-/Aufgaben-Kontext ist keine Aufgabe.
         - Wird etwas zur Aufgabe, lege KEINE zusätzliche Notiz dafür an.
+        - Imperativ/Einkauf → aufgabe; „mit [Name] … am [Wochentag]“ → termin;
+          Vergangenheit („Gestern war ich…“) → notiz. Nicht alles zu einer Aufgabe.
 
         Beispiel:
         Eingabe: "Am Freitag bin ich mit Jacek um 17:45 bouldern ich muss noch
@@ -184,6 +194,25 @@ enum SmartCapture {
         Beispiel Uhrzeit behalten:
         Eingabe: "Arzttermin morgen um 10 Uhr"
         Ergebnis: ein Eintrag — termin "Arzttermin", when "morgen um 10 Uhr", 60.
+
+        Text: \(text)
+        """
+    }
+
+    /// Ein Segment = eine Absicht. Nie die ganze Mic-Session neu zerlegen.
+    private static func segmentPrompt(for text: String, now: Date) -> String {
+        """
+        Du verfeinerst EINEN bereits getrennten Eintrag für einen Tagesplaner.
+        Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
+
+        Gib genau einen Eintrag zurück (items-Länge 1). Nicht weiter aufteilen.
+        - kind: "aufgabe" | "termin" | "notiz"
+          • mit Person + Wochentag/Tag → termin
+          • Vergangenheit / Erzählung → notiz
+          • Einkauf / Imperativ / Infinitiv-Erledigung → aufgabe
+        - title: kurz, ohne Einleitungen
+        - when: Zeitangabe wörtlich inkl. Uhrzeit, sonst leer
+        - durationMinutes: Termin 60 default, sonst 0
 
         Text: \(text)
         """
@@ -252,10 +281,16 @@ enum SmartCapture {
 
     /// KI-Ergebnis mit Regel-Detektoren zusammenführen: Uhrzeiten retten,
     /// Notiz+To-Do für dieselbe Absicht vermeiden, nie leerer als Regeln.
+    /// Multi-Split der Regeln darf die KI nicht auf einen Eintrag kollabieren.
     private static func reconcile(ai: [CaptureSuggestion],
                                   rules: [CaptureSuggestion],
                                   original: String,
                                   now: Date) -> [CaptureSuggestion] {
+        // Regeln haben mehr Absichten → Regeln behalten (KI darf nicht 3→1).
+        if rules.count > 1, ai.count < rules.count {
+            return enrichRulesWithAI(rules: rules, ai: ai, now: now)
+        }
+
         var merged: [CaptureSuggestion] = ai.isEmpty ? rules : ai
 
         // Fehlende Uhrzeiten aus Regel-Vorschlägen / Titel nachziehen.
@@ -300,7 +335,39 @@ enum SmartCapture {
 
         // Wenn KI alles verworfen hat, Regeln behalten.
         if merged.isEmpty { return rules }
+        // Nach exclusive immer noch kürzer als Regeln → Regeln.
+        if rules.count > 1, merged.count < rules.count {
+            return enrichRulesWithAI(rules: rules, ai: ai, now: now)
+        }
         return merged
+    }
+
+    /// Pro Regel-Segment optional Titel/when aus passendem KI-Item anreichern.
+    private static func enrichRulesWithAI(rules: [CaptureSuggestion],
+                                          ai: [CaptureSuggestion],
+                                          now: Date) -> [CaptureSuggestion] {
+        rules.enumerated().map { index, rule in
+            guard let match = bestRuleMatch(for: rule, in: ai, index: index) else {
+                return rule
+            }
+            var next = rule
+            if !match.title.isEmpty, match.title.count >= 3 {
+                next.title = match.title
+            }
+            if next.date == nil, let date = match.date {
+                next.date = date
+                next.whenLabel = whenLabel(for: date, now: now)
+            }
+            if next.type == .note, match.type == .event { next.type = .event }
+            next.durationHours = max(next.durationHours, match.durationHours)
+            return CaptureSuggestion(id: rule.id,
+                                     type: next.type,
+                                     title: next.title,
+                                     date: next.date,
+                                     durationHours: next.durationHours,
+                                     whenLabel: next.whenLabel,
+                                     rawSpoken: rule.rawSpoken)
+        }
     }
 
     private static func bestRuleMatch(for item: CaptureSuggestion,

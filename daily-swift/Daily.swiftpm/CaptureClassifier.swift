@@ -142,12 +142,21 @@ enum CaptureClassifier {
         let day = dayOffset(words: words, now: now, calendar: calendar)
         let duration = durationHours(words: words)
         let meeting = looksLikeMeeting(text: text, words: words)
+        let appointment = looksLikeAppointment(words: words)
 
         // Eine ausdrückliche Notiz-Ankündigung schlägt alles andere — auch eine
         // Uhrzeit, denn "Notiz: Zug fährt um 10" ist keine Verabredung.
         if let noteHit = firstIndexOfPhrase(notePhrases, in: text, words: words), noteHit <= 2 {
             return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
                                      whenLabel: whenLabel(for: day), rawSpoken: spoken)
+        }
+
+        // Vergangenheits-Erzählung („Gestern war ich…“) → Notiz, auch wenn
+        // Infinitive wie „einkaufen“ vorkommen.
+        if looksLikePastNarrative(words: words),
+           !looksLikeStrongTodo(text: text, words: words) {
+            return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
+                                     whenLabel: "flexibel", rawSpoken: spoken)
         }
 
         // Eine echte Uhrzeit ist das stärkste Zeichen für einen Termin.
@@ -158,12 +167,24 @@ enum CaptureClassifier {
                                      whenLabel: whenLabel(for: day ?? 0), rawSpoken: spoken)
         }
 
-        // Treffen mit Tag: lieber Termin als To-Do („morgen mit X im Park“).
-        // Uhrzeit nur wenn genannt — kein neuer Default-Clock-Pfad für „morgen“.
-        if meeting, let day, !looksLikeTodo(text: text, words: words, original: raw) {
+        // Person + Tag („mit Saskia … am Freitag“) schlägt Aktivitäts-Infinitive
+        // wie „gehen“ — sonst landet der Termin als To-Do.
+        if (appointment || meeting), let day {
             let hour = dayPartHour(words: words) ?? 9
             let date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: 0,
                                    now: now, calendar: calendar)
+            return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
+                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
+        }
+
+        // Explizites „Termin/Treffen…“ ohne Einkaufs-Imperativ.
+        if words.contains(where: { eventAnchorWords.contains($0) }),
+           !looksLikeStrongTodo(text: text, words: words) {
+            let hour = dayPartHour(words: words) ?? 9
+            let date = day.map {
+                resolveDate(raw: raw, dayOffset: $0, hour: hour, minute: 0,
+                            now: now, calendar: calendar)
+            }
             return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
                                      whenLabel: whenLabel(for: day), rawSpoken: spoken)
         }
@@ -196,6 +217,89 @@ enum CaptureClassifier {
         }
         let after = words[(mitIdx + 1)...]
         return after.contains(where: { placePrepositions.contains($0) })
+    }
+
+    /// Possessiv/Artikel nach „mit“ → eher Erzählung („mit meiner Mam“), kein Termin.
+    private static let mitNonPerson: Set<String> = [
+        "meiner", "meinem", "meine", "mein",
+        "deiner", "deinem", "deine", "dein",
+        "seiner", "seinem", "seine", "sein",
+        "ihrer", "ihrem", "ihre", "ihr",
+        "unserer", "unserem", "unsere", "unser",
+        "eurer", "eurem", "eure", "euer",
+        "dem", "der", "den", "des", "einem", "einer", "einen",
+        "ihm", "uns", "euch",
+    ]
+
+    /// Relative Tageswörter für Termin-Erkennung (ohne Silence).
+    private static let relativeDays: Set<String> = [
+        "heute", "morgen", "übermorgen", "uebermorgen",
+    ]
+
+    /// „mit Saskia … am Freitag / morgen“ — Termin ohne „verabredet“/Uhr.
+    private static func looksLikeAppointment(words: [String]) -> Bool {
+        appointmentStartIndex(in: words) != nil
+    }
+
+    /// Index von „mit“ + Person + Tageshinweis im Fenster danach.
+    private static func appointmentStartIndex(in words: [String]) -> Int? {
+        guard words.count >= 3 else { return nil }
+        for i in 0..<(words.count - 1) where words[i] == "mit" {
+            let person = words[i + 1]
+            if mitNonPerson.contains(person) { continue }
+            if placePrepositions.contains(person) { continue }
+            if todoInfinitives.contains(person) || todoImperatives.contains(person) { continue }
+            let end = min(i + 12, words.count)
+            let window = words[(i + 1)..<end]
+            if window.contains(where: { weekdays[$0] != nil || relativeDays.contains($0) }) {
+                return i
+            }
+        }
+        return nil
+    }
+
+    /// Erzählung in der Vergangenheit — Notiz, keine Aufgabe.
+    private static func looksLikePastNarrative(words: [String]) -> Bool {
+        pastNarrativeStartIndex(in: words) != nil
+    }
+
+    private static let pastStarters: Set<String> = [
+        "gestern", "vorgestern",
+    ]
+    private static let pastNarrativeCues: [[String]] = [
+        ["war", "ich"], ["habe", "ich"], ["bin", "ich"],
+        ["hatte", "ich"], ["wurde", "ich"],
+    ]
+
+    private static func pastNarrativeStartIndex(in words: [String]) -> Int? {
+        for (i, word) in words.enumerated() where pastStarters.contains(word) {
+            return i
+        }
+        for cue in pastNarrativeCues {
+            if let i = firstIndex(of: cue, in: words) { return i }
+        }
+        // „… passiert“ / „du glaubst gar nicht“ oft am Ende einer Story —
+        // nur zählen, wenn ein Hilfsverb der Vergangenheit früher vorkommt.
+        if words.contains("passiert") || words.contains(where: { $0.hasPrefix("krass") }) {
+            if let war = words.firstIndex(of: "war") { return war }
+            if let habe = words.firstIndex(of: "habe") { return habe }
+        }
+        return nil
+    }
+
+    private static func firstIndex(of cue: [String], in words: [String]) -> Int? {
+        guard cue.count <= words.count else { return nil }
+        for i in 0...(words.count - cue.count) {
+            if Array(words[i..<(i + cue.count)]) == cue { return i }
+        }
+        return nil
+    }
+
+    /// Starke To-Do-Signale (Imperativ/Phrase) — nicht nur irgendein Infinitiv.
+    private static func looksLikeStrongTodo(text: String, words: [String]) -> Bool {
+        if todoPhrases.contains(where: { text.contains($0) }) { return true }
+        if let first = words.first, todoImperatives.contains(first) { return true }
+        return false
     }
 
     /// Löst eine Zeitangabe wie "morgen 13:30" oder "Freitag 17:45" auf.
@@ -468,6 +572,7 @@ enum CaptureClassifier {
         ["erinnere", "mich", "daran"], ["erinnere", "mich"], ["erinner", "mich"],
         ["außerdem"], ["ausserdem"], ["danach"], ["übrigens"],
         ["und", "dann"], ["dann", "noch"], ["und", "noch"], ["aufgabe"],
+        ["hallo"], ["hey"], ["hi"], ["servus"], ["moin"],
     ]
 
     /// Zerlegt eine Aufnahme in einzelne Absichten.
@@ -542,6 +647,8 @@ enum CaptureClassifier {
         "ich", "wir", "und", "dann", "außerdem", "ausserdem", "danach",
         "übrigens", "noch", "auch", "notiz", "notizen", "termin",
         "erinnere", "erinner", "aufgabe",
+        "gestern", "vorgestern", "heute", "morgen",
+        "hallo", "hey",
     ]
 
     /// Weichere Einstiege für Aufgabe→Termin (ohne „und dann“ im Transkript).
@@ -562,16 +669,22 @@ enum CaptureClassifier {
         ["aufgabe"], ["termin"], ["außerdem"], ["ausserdem"], ["danach"],
         ["übrigens"], ["uebrigens"],
         ["und", "dann"], ["dann", "noch"], ["und", "noch"],
+        ["hallo"], ["hey"], ["hi"], ["servus"], ["moin"],
     ]
 
     private enum AnchorKind { case todo, event, note }
 
     private static func anchorKind(_ word: String, isFirst: Bool,
-                                   verbs: Set<String>) -> AnchorKind? {
+                                   verbs: Set<String>,
+                                   pastContext: Bool) -> AnchorKind? {
         if notePhrases.contains(where: { word.hasPrefix($0) }) { return .note }
+        if pastStarters.contains(word) { return .note }
         if eventAnchorWords.contains(word) || timeAnchorWords.contains(word) { return .event }
         if word.contains(":"), word.split(separator: ":").count == 2,
            Int(word.split(separator: ":")[0]) != nil { return .event }
+        // In einer Erzählung zählen Infinitive nicht als neue Aufgabe
+        // („gestern … einkaufen …“ bleibt Notiz).
+        if pastContext { return nil }
         // verbs kommt von Apples Wortart-Erkennung — damit zählen auch Verben,
         // die auf keiner unserer Listen stehen.
         if todoInfinitives.contains(word) || verbs.contains(word)
@@ -610,9 +723,26 @@ enum CaptureClassifier {
                 index += 1
             }
             if let candidate { return candidate }
-            // „Termin…“ / „verabredet…“ selbst, wenn links genug Text bleibt.
-            if eventAnchorWords.contains(lower[anchor]), anchor >= 2 {
+            // „mit Saskia … Freitag“ / „Termin…“ selbst, wenn links genug Text bleibt.
+            if softEventStarters.contains(lower[anchor]) || eventAnchorWords.contains(lower[anchor]),
+               anchor >= 2 {
                 return anchor
+            }
+        }
+
+        // Aufgabe/Termin → Notiz: Vergangenheits-Einstieg.
+        if nextKind == .note, previousKind != .note {
+            if pastStarters.contains(lower[anchor]) { return anchor }
+            if anchor >= 1,
+               Array(lower[(anchor - 1)...anchor]).count >= 2 {
+                for cue in pastNarrativeCues where cue.count == 2 {
+                    if lower[anchor] == cue[0],
+                       anchor + 1 < lower.count,
+                       lower[anchor + 1] == cue[1],
+                       anchor >= 2 {
+                        return anchor
+                    }
+                }
             }
         }
         return nil
@@ -625,11 +755,41 @@ enum CaptureClassifier {
 
         let verbs = LanguageTools.actionVerbs(in: sentence)
         var found: [(index: Int, kind: AnchorKind)] = []
+
+        // Inhaltliche Typ-Anker (Aufgabe / Termin / Notiz), inkl. Person+Tag
+        // und Vergangenheits-Erzählung — ohne „und dann“ zwischen Absichten.
+        var pastContext = false
         for (i, word) in lower.enumerated() {
-            if let kind = anchorKind(word, isFirst: i == 0, verbs: verbs) {
+            if let kind = anchorKind(word, isFirst: i == 0, verbs: verbs,
+                                     pastContext: pastContext) {
                 found.append((i, kind))
+                if kind == .note { pastContext = true }
             }
         }
+        if let appt = appointmentStartIndex(in: lower) {
+            found.append((appt, .event))
+        }
+        if let past = pastNarrativeStartIndex(in: lower) {
+            found.append((past, .note))
+        }
+
+        // Nach Index sortieren, doppelte Positionen: erster Kind-Eintrag gewinnt,
+        // außer Event/Note an derselben Stelle (explizite Muster bevorzugen).
+        found.sort { a, b in
+            if a.index != b.index { return a.index < b.index }
+            return kindPriority(a.kind) > kindPriority(b.kind)
+        }
+        var deduped: [(index: Int, kind: AnchorKind)] = []
+        for item in found {
+            if let last = deduped.last, last.index == item.index { continue }
+            // Nach Notiz-Start keine neuen To-Do-Anker mehr (Story bleibt eins).
+            if let last = deduped.last, last.kind == .note, item.kind == .todo {
+                continue
+            }
+            deduped.append(item)
+        }
+        found = deduped
+
         guard found.count >= 2 else { return [sentence] }
 
         var cuts: [Int] = []
@@ -654,6 +814,14 @@ enum CaptureClassifier {
             start = cut
         }
         return segments
+    }
+
+    private static func kindPriority(_ kind: AnchorKind) -> Int {
+        switch kind {
+        case .note: return 3
+        case .event: return 2
+        case .todo: return 1
+        }
     }
 
     private static func mergeLeadInOnly(_ segments: [String]) -> [String] {
