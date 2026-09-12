@@ -544,12 +544,24 @@ enum CaptureClassifier {
         "erinnere", "erinner", "aufgabe",
     ]
 
+    /// Weichere Einstiege für Aufgabe→Termin (ohne „und dann“ im Transkript).
+    /// Links-nach-rechts das früheste Trefferwort — „morgen mit Saskia um 13 Uhr…“.
+    private static let softEventStarters: Set<String> = [
+        "mit", "um", "am", "beim", "bei",
+        "heute", "morgen", "übermorgen", "uebermorgen",
+        "montag", "dienstag", "mittwoch", "donnerstag",
+        "freitag", "samstag", "sonnabend", "sonntag",
+    ]
+
     /// Teile, die nach Abzug der Einleitung nichts mehr enthalten — die
     /// gehören zum folgenden Teil ("Notiz an mich" + "noch Kalender aufräumen").
+    /// Wichtig: auch „und dann“ / „und noch“, sonst wird die Cue allein committed.
     private static let leadInOnly: [[String]] = [
         ["notiz", "an", "mich"], ["kurze", "notiz"], ["notiz"],
         ["erinnere", "mich", "daran"], ["erinnere", "mich"], ["erinner", "mich"],
-        ["aufgabe"], ["termin"], ["außerdem"], ["danach"],
+        ["aufgabe"], ["termin"], ["außerdem"], ["ausserdem"], ["danach"],
+        ["übrigens"], ["uebrigens"],
+        ["und", "dann"], ["dann", "noch"], ["und", "noch"],
     ]
 
     private enum AnchorKind { case todo, event, note }
@@ -567,21 +579,48 @@ enum CaptureClassifier {
         return nil
     }
 
-    /// Vom Anker rückwärts zum nächsten erkennbaren Satzanfang.
-    /// `nil` heißt: keiner gefunden — dann lieber gar nicht trennen.
-    private static func boundary(before anchor: Int, after floor: Int, in lower: [String]) -> Int? {
+    /// Satzanfang vor dem neuen Anker. Bei Aufgabe→Termin zusätzlich weiche
+    /// Treffen-/Zeit-Einstiege („mit“, „um“, „morgen“…), sonst bleibt
+    /// „Bananen kaufen morgen mit Saskia um 13 Uhr…“ fälschlich ein Segment.
+    private static func boundary(before anchor: Int, after floor: Int, in lower: [String],
+                                 from previousKind: AnchorKind, to nextKind: AnchorKind) -> Int? {
         if starterWords.contains(lower[anchor]) { return anchor }
         var index = anchor
         while index > floor + 1 {
             index -= 1
             if starterWords.contains(lower[index]) { return index }
         }
+
+        if previousKind == .todo && nextKind == .event {
+            // Frühesten weichen Einstieg links vom Event-Anker wählen.
+            var candidate: Int?
+            index = floor + 1
+            while index < anchor {
+                let word = lower[index]
+                // Links mindestens zwei Wörter behalten („Bananen kaufen | morgen…“).
+                if softEventStarters.contains(word), index >= 2 {
+                    if candidate == nil { candidate = index }
+                    // Tag / „mit“ schlägt bloßes „um“ (Termin-Kern früher).
+                    if ["mit", "heute", "morgen", "übermorgen", "uebermorgen"]
+                        .contains(word)
+                        || weekdays[word] != nil {
+                        return index
+                    }
+                }
+                index += 1
+            }
+            if let candidate { return candidate }
+            // „Termin…“ / „verabredet…“ selbst, wenn links genug Text bleibt.
+            if eventAnchorWords.contains(lower[anchor]), anchor >= 2 {
+                return anchor
+            }
+        }
         return nil
     }
 
     private static func splitAtTypeChanges(_ sentence: String) -> [String] {
         let words = sentence.split(separator: " ").map(String.init)
-        guard words.count >= 8 else { return [sentence] }
+        guard words.count >= 6 else { return [sentence] }
         let lower = words.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
 
         let verbs = LanguageTools.actionVerbs(in: sentence)
@@ -597,7 +636,8 @@ enum CaptureClassifier {
         var previous = found[0]
         for anchor in found.dropFirst() {
             if anchor.kind != previous.kind,
-               let cut = boundary(before: anchor.index, after: previous.index, in: lower),
+               let cut = boundary(before: anchor.index, after: previous.index, in: lower,
+                                  from: previous.kind, to: anchor.kind),
                cut > (cuts.last ?? 0) + 1, cut < words.count {
                 cuts.append(cut)
             }

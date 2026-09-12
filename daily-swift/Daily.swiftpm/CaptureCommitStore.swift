@@ -134,17 +134,16 @@ final class CaptureCommitStore: ObservableObject {
                                      durationHours: draft.durationHours,
                                      whenLabel: draft.whenLabel,
                                      rawSpoken: trimmed)
+        } else if live == nil {
+            live = draft
         } else if let existing = live,
                   committed.contains(where: { $0.id == existing.id }) {
             // Vorheriges Live wurde committed — neues Live-Segment.
             live = draft
-        } else if live == nil {
-            live = draft
         } else if let existing = live,
                   !Self.sameGrowingUtterance(existing.rawSpoken, trimmed),
                   trimmed.count >= existing.rawSpoken.count {
-            // Inhaltlicher Schnitt: altes Live sollte schon in complete stecken.
-            // Falls nicht (Edge), neues Live mit neuer ID.
+            // Inhaltlicher Schnitt: neues Live-Segment mit neuer ID.
             live = draft
         } else if let existing = live {
             // Kürzerer Glitch / Recognizer-Reset: Live-Karte behalten.
@@ -166,9 +165,9 @@ final class CaptureCommitStore: ObservableObject {
         let b = normalize(next)
         if a.isEmpty || b.isEmpty { return false }
         if a == b { return true }
-        // Wachsend: neuer Text beginnt mit dem alten (oder umgekehrt bei Korrektur).
+        // Nur Prefix-Wachstum/-Revision — kein contains().
+        // Sonst schluckt Live den ganzen Session-String und ältere Karten wirken „weg“.
         if b.hasPrefix(a) || a.hasPrefix(b) { return true }
-        if b.contains(a) || a.contains(b) { return true }
         return false
     }
 

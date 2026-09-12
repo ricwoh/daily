@@ -250,7 +250,8 @@ final class SpeechManager: ObservableObject {
     }
 
     /// Partial/Final in Session-Transkript schreiben. Leere Recognizer-Texte
-    /// dürfen den akkumulierten Text nie überschreiben.
+    /// dürfen den akkumulierten Text nie überschreiben. Diskontinuierliche
+    /// Hypothesis (Pause ohne isFinal) → alten Partial zuerst in den Prefix falten.
     private func applyHypothesis(_ best: String, isFinal: Bool) {
         let trimmed = best.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -260,9 +261,35 @@ final class SpeechManager: ObservableObject {
         }
 
         if !trimmed.isEmpty {
+            if Self.isDiscontinuousHypothesis(previous: currentHypothesis, next: trimmed) {
+                foldCurrentHypothesisIntoPrefix()
+            }
             currentHypothesis = trimmed
         }
         publishTranscript()
+    }
+
+    /// SFSpeech ersetzt nach Pause oft den Partial ohne isFinal — neuer Text
+    /// hängt nicht am alten. Dann Prefix sichern, sonst bleibt nur „der letzte“.
+    private static func isDiscontinuousHypothesis(previous: String, next: String) -> Bool {
+        let a = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if b.hasPrefix(a) || a.hasPrefix(b) { return false }
+        // Leichte Revision desselben Satzes (Wort am Ende korrigiert).
+        let na = normalizeWords(a)
+        let nb = normalizeWords(b)
+        if na.isEmpty || nb.isEmpty { return false }
+        if nb.hasPrefix(na) || na.hasPrefix(nb) { return false }
+        let shared = zip(na, nb).prefix(while: { $0 == $1 }).count
+        if shared >= 2, shared >= min(na.count, nb.count) / 2 { return false }
+        return true
+    }
+
+    private static func normalizeWords(_ s: String) -> [String] {
+        s.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
     }
 
     private func foldCurrentHypothesisIntoPrefix() {
@@ -289,8 +316,13 @@ final class SpeechManager: ObservableObject {
         let right = current.trimmingCharacters(in: .whitespacesAndNewlines)
         if left.isEmpty { return right }
         if right.isEmpty { return left }
-        // Vermeidet Doppel-Anhängen, falls Final schon im Prefix steckt.
+        // Final schon im Prefix / Partial deckt Prefix ab (STT wiederholt Kontext).
         if left.hasSuffix(right) { return left }
+        if right.hasPrefix(left) { return right }
+        let nLeft = normalizeWords(left).joined(separator: " ")
+        let nRight = normalizeWords(right).joined(separator: " ")
+        if !nLeft.isEmpty, nRight.hasPrefix(nLeft) { return right }
+        if !nRight.isEmpty, nLeft.hasSuffix(nRight) { return left }
         return left + " " + right
     }
 
@@ -645,11 +677,13 @@ struct QuickCaptureSheet: View {
         var items = commitStore.committed
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if items.isEmpty, !trimmed.isEmpty {
-            items = CaptureClassifier.classifyAll(trimmed)
-        } else if items.count == 1, !trimmed.isEmpty {
-            let split = CaptureClassifier.classifyAll(trimmed)
-            if split.count > 1 { items = split }
+        // Volltext-Split ist Quelle der Wahrheit für die Anzahl — falls der
+        // Store (Glitch/Partial) weniger Karten hat, trotzdem alle Absichten speichern.
+        let split = CaptureClassifier.classifyAll(trimmed)
+        if split.count > items.count {
+            items = split
+        } else if items.isEmpty {
+            items = split
         }
 
         if items.count > 1 {
@@ -660,8 +694,8 @@ struct QuickCaptureSheet: View {
         let title = items.first?.title ?? text
         create(CaptureSuggestion(type: type,
                                  title: title,
-                                 date: eventDate,
-                                 durationHours: eventDuration,
+                                 date: type == .event ? eventDate : items.first?.date,
+                                 durationHours: type == .event ? eventDuration : (items.first?.durationHours ?? 1),
                                  whenLabel: suggestedWhen,
                                  rawSpoken: trimmed))
     }

@@ -231,6 +231,19 @@ Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 - Hinweis: Nocturne-PR #14 ändert `TodayView` stark — Variante A basiert auf `main`; Briefing-Logik steckt in eigenen Dateien (`MorningBriefing.swift`, `EventKitBridge.swift`), damit Merge später sauber bleibt.
 - **Pause-Wipe / Commit-Store (Retest):** Transkript akkumuliert über Pausen (`finalizedPrefix` + Partial). Splitter nur inhaltlich. Fertige Draft-Karten landen im **Commit-Store** (stabile ID + Rohtext); UI liest fertige Karten nur daher — nie aus SFSpeech-Buffer. Refiner async pro Segment. Kein Silence-Commit. Morgenbriefing ausgeblendet.
 
+### Multi-Item-Capture — Soll-Beispiele (Splitter)
+Deterministischer Check: `python3 daily-swift/tools/test_capture_split.py`
+
+| Gesprochen / Text | Erwartete Segmente |
+|---|---|
+| „Bananen kaufen und dann morgen mit Saskia um 13 Uhr in den Park“ | 1) To-Do „Bananen kaufen“ 2) Termin „…Saskia…13 Uhr…Park“ |
+| „Bananen kaufen außerdem morgen mit Saskia um 13 Uhr…“ | 2 Segmente (Cue „außerdem“) |
+| „Bananen kaufen morgen mit Saskia um 13 Uhr in den Park“ | 2 Segmente (Typwechsel Aufgabe→Termin, auch ohne „und dann“) |
+| „Milch holen und dann Arzttermin morgen um 10 Uhr“ | To-Do + Termin |
+| „Arzttermin morgen um 10 Uhr“ | 1 Termin (kein Fehl-Split) |
+
+Retest iPad: eine Mic-Session, beide Karten sticky, Speichern legt **beide** an.
+
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
 - Daten bleiben lokal (Privacy-First)
