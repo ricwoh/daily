@@ -5,8 +5,10 @@ import AVFoundation
 // MARK: - Schnellerfassung (Mic-Button)
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 //
+// Architektur: Splitter (Inhalt) → Commit-Store (sticky Drafts) → Refiner (async).
 // Pause steuert NICHTS: kein Silence-Timer, kein Segment-Commit, kein Clear.
-// SFSpeech ersetzt bestTranscription nach Pause — deshalb app-seitig akkumulieren.
+// SFSpeech ersetzt bestTranscription nach Pause — deshalb app-seitig akkumulieren
+// (`finalizedPrefix`) und fertige Karten nur aus dem Commit-Store lesen.
 
 /// Hält die aktuelle Recognition-Request für den Audio-Tap (nicht MainActor-gebunden).
 private final class SpeechRequestBox: @unchecked Sendable {
@@ -378,6 +380,8 @@ struct QuickCaptureSheet: View {
     @Environment(\.dismiss) var dismiss
 
     @StateObject private var speech = SpeechManager()
+    /// Fertige Karten nur aus dem Commit-Store (sticky); nie aus SFSpeech-Buffer.
+    @StateObject private var commitStore = CaptureCommitStore()
     /// Wachsendes Session-Transkript (Diktat + Tippen).
     @State private var text = ""
     @State private var type: CaptureType = .note
@@ -385,15 +389,14 @@ struct QuickCaptureSheet: View {
     @State private var eventDuration = 1
     @State private var suggestedWhen = "flexibel"
     @State private var typeChosenManually = false
-    /// Inhaltsbasierte Draft-Karten (Sätze/Konjunktionen/Typwechsel) — nie Silence.
-    @State private var suggestions: [CaptureSuggestion] = []
-    /// Segmente, die schon von KI verfeinert wurden (Sibling-Wipe verhindern).
-    @State private var refinedIDs: Set<UUID> = []
     @State private var smartTasks: [UUID: Task<Void, Never>] = [:]
     @State private var refiningIDs: Set<UUID> = []
     @State private var usedSmartCapture = false
     @State private var classifyTask: Task<Void, Never>?
     @FocusState private var textFocused: Bool
+
+    /// Preview = committed + live aus dem Store.
+    private var suggestions: [CaptureSuggestion] { commitStore.displayCards }
 
     var body: some View {
         NavigationStack {
@@ -516,7 +519,7 @@ struct QuickCaptureSheet: View {
             speech.start()
         }
         .onChange(of: text) { _, newValue in
-            scheduleContentClassify(for: newValue)
+            scheduleContentSplit(for: newValue)
         }
         .onDisappear {
             speech.stop()
@@ -552,97 +555,40 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Inhaltsbasiertes Splitten (Sätze, „und dann“, Typwechsel) — keine Timer.
-    private func scheduleContentClassify(for input: String) {
+    /// Splitter (Inhalt) → Commit-Store → Refiner async. Kein Silence-Commit.
+    private func scheduleContentSplit(for input: String) {
         classifyTask?.cancel()
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             // Nur bei wirklich leerem User-Text leeren — nicht bei Speech-Glitch.
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                suggestions = []
-                refinedIDs.removeAll()
+                commitStore.reset()
+                refiningIDs.removeAll()
+                usedSmartCapture = false
             }
             return
         }
-        // Regeln sofort (Hot-Path).
-        applyRules(CaptureClassifier.classifyAll(trimmed), fullText: trimmed)
-        // Leicht entprellt für KI — blockiert Mic/UI nicht.
+
+        // Regeln sofort: fertige Segmente committen, Live aktualisieren (Hot-Path).
+        let newIDs = commitStore.ingest(trimmed)
+        if suggestions.count == 1 {
+            applySingleDefaults()
+        }
+        for id in newIDs {
+            if let draft = commitStore.committed.first(where: { $0.id == id }) {
+                scheduleSmartCapture(for: draft)
+            }
+        }
+
+        // Leicht entprellt: Live-Segment optional verfeinern — blockiert Mic/UI nicht.
         classifyTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             if Task.isCancelled { return }
             guard input == text else { return }
-            refineNewSegments()
-        }
-    }
-
-    /// Merged Regel-Vorschläge stabil per Rohtext — Sibling-Karten bleiben erhalten.
-    private func applyRules(_ rules: [CaptureSuggestion], fullText: String) {
-        guard !rules.isEmpty else { return }
-
-        var next: [CaptureSuggestion] = []
-        var seenRefined = refinedIDs
-        for rule in rules {
-            if let prior = suggestions.first(where: { Self.sameUtterance($0, rule) }) {
-                if refinedIDs.contains(prior.id) {
-                    // KI-Verfeinerung behalten; Uhrzeit aus Regeln nachziehen falls nötig.
-                    var kept = prior
-                    if kept.date == nil, let ruleDate = rule.date {
-                        kept.date = ruleDate
-                        kept.whenLabel = rule.whenLabel
-                        if kept.type == .note { kept.type = rule.type }
-                    } else if CaptureClassifier.clockTime(in: rule.rawSpoken) != nil,
-                              CaptureClassifier.clockTime(in: kept.title) == nil,
-                              let ruleDate = rule.date {
-                        kept.date = ruleDate
-                        kept.whenLabel = rule.whenLabel
-                        if kept.type != .event, rule.type == .event { kept.type = .event }
-                    }
-                    kept.rawSpoken = rule.rawSpoken.isEmpty ? kept.rawSpoken : rule.rawSpoken
-                    next.append(kept)
-                } else {
-                    next.append(CaptureSuggestion(id: prior.id,
-                                                  type: rule.type,
-                                                  title: rule.title,
-                                                  date: rule.date,
-                                                  durationHours: rule.durationHours,
-                                                  whenLabel: rule.whenLabel,
-                                                  rawSpoken: rule.rawSpoken))
-                }
-            } else {
-                next.append(rule)
+            if let live = commitStore.live,
+               !commitStore.refinedIDs.contains(live.id) {
+                scheduleSmartCapture(for: live)
             }
-        }
-        // Verwaiste refined-IDs aufräumen.
-        let liveIDs = Set(next.map(\.id))
-        seenRefined = seenRefined.intersection(liveIDs)
-        refinedIDs = seenRefined
-        suggestions = next
-        if suggestions.count == 1 {
-            applySingleDefaults()
-        }
-        _ = fullText
-    }
-
-    private static func sameUtterance(_ a: CaptureSuggestion, _ b: CaptureSuggestion) -> Bool {
-        let ar = normalize(a.rawSpoken.isEmpty ? a.title : a.rawSpoken)
-        let br = normalize(b.rawSpoken.isEmpty ? b.title : b.rawSpoken)
-        if ar.isEmpty || br.isEmpty { return false }
-        if ar == br { return true }
-        if ar.contains(br) || br.contains(ar) { return true }
-        return normalize(a.title) == normalize(b.title)
-    }
-
-    private static func normalize(_ s: String) -> String {
-        s.lowercased()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            .joined(separator: " ")
-    }
-
-    private func refineNewSegments() {
-        guard SmartCapture.isAvailable else { return }
-        for item in suggestions where !refinedIDs.contains(item.id) {
-            scheduleSmartCapture(for: item)
         }
     }
 
@@ -657,7 +603,7 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// KI nur für dieses Segment — ersetzt nie die ganze Liste.
+    /// KI nur für dieses Segment — ersetzt nie die ganze Liste / Geschwister.
     private func scheduleSmartCapture(for draft: CaptureSuggestion) {
         guard SmartCapture.isAvailable else { return }
         let id = draft.id
@@ -678,13 +624,10 @@ struct QuickCaptureSheet: View {
             }
             refiningIDs.remove(id)
             guard let smarter else { return }
-            if let idx = suggestions.firstIndex(where: { $0.id == id }) {
-                suggestions[idx] = smarter
-                refinedIDs.insert(id)
-                usedSmartCapture = true
-                if suggestions.count == 1 {
-                    applySingleDefaults()
-                }
+            commitStore.applyRefinement(smarter)
+            usedSmartCapture = true
+            if suggestions.count == 1 {
+                applySingleDefaults()
             }
             smartTasks[id] = nil
         }
@@ -697,9 +640,11 @@ struct QuickCaptureSheet: View {
         refiningIDs.removeAll()
         speech.stop()
 
-        // Final: gesamtes Transkript inhaltsbasiert splitten (Fallback falls Live noch 1 Karte).
+        // Live final committen (Session-Ende — kein Pause-Commit).
+        commitStore.finalizeLiveForSave()
+        var items = commitStore.committed
+
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        var items = suggestions
         if items.isEmpty, !trimmed.isEmpty {
             items = CaptureClassifier.classifyAll(trimmed)
         } else if items.count == 1, !trimmed.isEmpty {

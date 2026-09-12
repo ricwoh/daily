@@ -666,6 +666,18 @@ enum CaptureClassifier {
         return String(first).uppercased() + text.dropFirst()
     }
 
+    /// Wachsendes Transkript → abgeschlossene Prefixe + optionales Live-Ende.
+    /// Abschluss nur inhaltlich (Satzzeichen / Cues / Typwechsel), nie Silence.
+    /// Das letzte Segment gilt als live, solange noch nichts danach folgt.
+    static func partitionGrowing(_ raw: String) -> (complete: [String], live: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], nil) }
+        let segments = splitIntoSegments(trimmed)
+        guard let last = segments.last else { return ([], nil) }
+        if segments.count == 1 { return ([], last) }
+        return (Array(segments.dropLast()), last)
+    }
+
     /// Der übliche Weg von außen: Aufnahme rein, fertige Einträge raus.
     /// Für Live-Segmente lieber `classify` — ein Segment = ein Eintrag.
     static func classifyAll(_ raw: String,

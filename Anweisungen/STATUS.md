@@ -229,7 +229,7 @@ Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 - Capture-Hot-Path unverändert lokal: Apple Speech (On-Device-Flag + Alternativ-Lesarten), Regeln + SmartCapture optional/async — Speichern wartet nie aufs Modell.
 - Bewusst **nicht** drin: Desertant Voz, Cloud-LLM im Capture.
 - Hinweis: Nocturne-PR #14 ändert `TodayView` stark — Variante A basiert auf `main`; Briefing-Logik steckt in eigenen Dateien (`MorningBriefing.swift`, `EventKitBridge.swift`), damit Merge später sauber bleibt.
-- **Pause-Wipe (Retest):** Transkript akkumuliert über Pausen (`finalizedPrefix` + Partial). Split nur inhaltsbasiert. Kein Silence-Commit. Hybrid: voller Text + Draft-Karten aus Regeln/KI pro Segment.
+- **Pause-Wipe / Commit-Store (Retest):** Transkript akkumuliert über Pausen (`finalizedPrefix` + Partial). Splitter nur inhaltlich. Fertige Draft-Karten landen im **Commit-Store** (stabile ID + Rohtext); UI liest fertige Karten nur daher — nie aus SFSpeech-Buffer. Refiner async pro Segment. Kein Silence-Commit. Morgenbriefing ausgeblendet.
 
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
