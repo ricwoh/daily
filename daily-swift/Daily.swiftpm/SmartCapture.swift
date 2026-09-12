@@ -208,8 +208,10 @@ enum SmartCapture {
         // Fehlende Uhrzeiten aus Regel-Vorschlägen / Titel nachziehen.
         merged = merged.enumerated().map { index, item in
             var next = item
+            // Default-Morgen (09:00) + Uhrzeit im Titel → nachziehen.
+            let looksLikeDefaultMorning = hourMinute(next.date).map { $0 == (9, 0) } ?? false
             let needsClock = next.date == nil
-                || CaptureClassifier.clockTime(in: next.title) != nil && hourMinute(next.date) == (9, 0)
+                || (CaptureClassifier.clockTime(in: next.title) != nil && looksLikeDefaultMorning)
 
             guard needsClock else { return next }
 
