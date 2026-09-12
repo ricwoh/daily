@@ -7,6 +7,7 @@ struct TodayView: View {
     @EnvironmentObject var store: Store
     @State private var weatherIndex = 0
     @State private var showMic = false
+    @StateObject private var briefing = MorningBriefingController()
 
     var body: some View {
         NavigationStack {
@@ -28,6 +29,11 @@ struct TodayView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 18) {
+                            // Variante A: Skript-Briefing — eigener Block, Capture bleibt unberührt.
+                            MorningBriefingCard(briefing: briefing) {
+                                briefing.refresh(store: store)
+                            }
+
                             VStack(alignment: .leading, spacing: 10) {
                                 let dayLabel = store.weather.isEmpty ? "Heute" : store.weather[min(weatherIndex, store.weather.count - 1)].label
                                 let dayEvents = eventsForWeatherIndex(weatherIndex)
@@ -79,6 +85,8 @@ struct TodayView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(isPresented: $showMic) { QuickCaptureSheet() }
+            .onAppear { briefing.refresh(store: store) }
+            .onDisappear { briefing.cancel() }
         }
     }
 

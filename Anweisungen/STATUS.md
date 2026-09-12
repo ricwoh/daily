@@ -223,7 +223,15 @@ Varianten stehen ausgearbeitet in IDEEN.md. Persistenz wurde am iPad bestätigt
 (Notiz angelegt, App geschlossen, wieder geöffnet — Notiz noch da).
 Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 
+## Variante A — Skript-Briefing (2026-09-12)
+- Branch/PR: Morgenbriefing **v0 als reines Skript** (Store + EventKit + Wetter-Platzhalter → deutscher Template-Text). Kein API-Key, kein Cloud.
+- Optional v1: Foundation Models formuliert Bullets nur **async** um, Fallback bleibt Template.
+- Capture-Hot-Path unverändert lokal: Apple Speech (On-Device-Flag + Alternativ-Lesarten), Regeln + SmartCapture optional/async — Speichern wartet nie aufs Modell.
+- Bewusst **nicht** drin: Desertant Voz, Cloud-LLM im Capture.
+- Hinweis: Nocturne-PR #14 ändert `TodayView` stark — Variante A basiert auf `main`; Briefing-Logik steckt in eigenen Dateien (`MorningBriefing.swift`, `EventKitBridge.swift`), damit Merge später sauber bleibt.
+
 ## Wichtige Constraints
 - Rico ist Swift-Anfänger (kennt Python/Git-Basics)
 - Daten bleiben lokal (Privacy-First)
 - Entwicklung/Test direkt auf dem iPad (Swift Playgrounds + Working Copy), kein Xcode nötig
+- **Hot-Path ohne Denkpause:** Mic, Speichern und UI-Update warten nie auf Modell oder Netz.

@@ -8,11 +8,15 @@ import AVFoundation
 @MainActor
 final class SpeechManager: ObservableObject {
     @Published var transcript = ""
+    /// Weitere Lesarten der Spracherkennung (ohne bestTranscription) — für Rückfragen.
+    @Published var transcriptionAlternatives: [String] = []
     @Published var isRecording = false
     @Published var authorized = false
     @Published var micAuthorized = false
     @Published var level: CGFloat = 0
     @Published var errorMessage: String?
+    /// true, wenn die Anfrage on-device laufen soll/kann.
+    @Published var prefersOnDevice = false
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -107,7 +111,15 @@ final class SpeechManager: ObservableObject {
             let inputNode = engine.inputNode
             let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
             recognitionRequest.shouldReportPartialResults = true
+            // On-Device, wenn das Gerät es für de-DE kann — spart Latenz/Netz,
+            // bremst die UI nicht (läuft im Speech-Callback).
+            let onDevice = recognizer.supportsOnDeviceRecognition
+            prefersOnDevice = onDevice
+            if onDevice {
+                recognitionRequest.requiresOnDeviceRecognition = true
+            }
             request = recognitionRequest
+            transcriptionAlternatives = []
 
             let recordingFormat = inputNode.outputFormat(forBus: 0)
             guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
@@ -147,7 +159,21 @@ final class SpeechManager: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     if let result {
-                        self.transcript = result.bestTranscription.formattedString
+                        let best = result.bestTranscription.formattedString
+                        self.transcript = best
+                        // Nur finale Alternativen — sonst flackert die Liste beim Diktieren.
+                        if result.isFinal {
+                            let alts = result.transcriptions
+                                .map(\.formattedString)
+                                .filter { !$0.isEmpty && $0 != best }
+                            // Einzigartige Lesarten, max. 3 — UI bleibt leicht.
+                            var unique: [String] = []
+                            for a in alts where !unique.contains(a) {
+                                unique.append(a)
+                                if unique.count == 3 { break }
+                            }
+                            self.transcriptionAlternatives = unique
+                        }
                     }
                     if error != nil || result?.isFinal == true {
                         if error != nil {
@@ -291,6 +317,29 @@ struct QuickCaptureSheet: View {
                         .focused($textFocused)
                         .lineLimit(3...6)
                 }
+                // Alternativ-Lesarten der Spracherkennung — nur nach Final, optional antippen.
+                // Blockiert Speichern/Mic nicht; Regeln + SmartCapture laufen weiter async.
+                if !speech.isRecording, !speech.transcriptionAlternatives.isEmpty {
+                    Section {
+                        ForEach(speech.transcriptionAlternatives, id: \.self) { alt in
+                            Button {
+                                text = alt
+                                textFocused = true
+                            } label: {
+                                Text(alt)
+                                    .font(.system(size: 14))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    } header: {
+                        Text("Andere Lesarten")
+                    } footer: {
+                        Text(speech.prefersOnDevice
+                             ? "On-Device-Erkennung · Antippen ersetzt den Text"
+                             : "Antippen ersetzt den Text")
+                    }
+                }
                 if suggestions.count <= 1 {
                     Section("Kategorie") {
                         Picker("Typ", selection: Binding(
@@ -421,6 +470,9 @@ struct QuickCaptureSheet: View {
     }
 
     private func save() {
+        // Hot-Path: sofort sichern. SmartCapture-Task wird verworfen, nie abgewartet.
+        smartTask?.cancel()
+        smartTask = nil
         speech.stop()
 
         // Mehrere Absichten in einer Aufnahme: jede einzeln anlegen.

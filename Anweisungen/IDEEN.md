@@ -6,9 +6,9 @@ Roher Brainstorming-Ordner. Nicht alles muss umgesetzt werden – wir priorisier
 - [ ] Tagesansicht: heute, was steht an?
 - [ ] To-Do-Liste mit Datum + Priorität
 - [ ] Eigene Kalender-Einträge anlegen
-- [ ] iOS-Kalender lesen (EventKit, read-only erstmal)
+- [ ] iOS-Kalender lesen (EventKit, read-only erstmal) — **Variante A: Lesen für Briefing verdrahtet (PR)**
 - [ ] Notizen-Bereich (eigene, nicht Apple-Notizen)
-- [ ] KI-Briefing: "Was steht heute an?" – generiert Zusammenfassung
+- [x] KI-Briefing: "Was steht heute an?" – **v0 Skript-Template lokal** (Prosa optional on-device)
 
 ## Erweiterungen (nach MVP)
 - [ ] Schreibzugriff auf iOS-Kalender
@@ -22,13 +22,15 @@ Roher Brainstorming-Ordner. Nicht alles muss umgesetzt werden – wir priorisier
 - [ ] iPad-optimierte Ansicht (Split-View)
 
 ## KI-Ideen
-- Tägliches Briefing am Morgen: Plan, Prioritäten, Wetter, Termine
+- Tägliches Briefing am Morgen: Plan, Prioritäten, Wetter, Termine — **v0 Skript gebaut; Cloud bewusst später**
 - Abend-Reflexion: Was wurde geschafft, was fehlt morgen?
 - Slot-Vorschläge: "Du hast Lücke 14-16h, soll ich Aufgabe X dort einplanen?"
 - Natural-Language-Eingabe: "Morgen 10 Uhr Zahnarzt" → richtig parsen
 - Wöchentlicher Rückblick
 
-## Bewusst ausgeschlossen
+## Bewusst ausgeschlossen (Stand Variante A)
+- ❌ Desertant **Voz** für Live-Capture
+- ❌ Cloud-LLM im Capture-Hot-Path
 - ❌ Cloud-Sync mit Notion/Google Calendar (Komplexität, Privacy)
 - ❌ Apple-Notizen-Integration (technisch nicht möglich)
 - ❌ Multi-User / Teilen

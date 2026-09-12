@@ -32,14 +32,19 @@ let package = Package(
             ],
             capabilities: [
                 .microphone(purposeString: "Daily nutzt das Mikrofon, um deine Spracheingaben aufzunehmen."),
-                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um.")
-            ]
+                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um."),
+                .calendars(purposeString: "Daily liest deine Kalendertermine für das lokale Morgenbriefing.")
+            ],
+            additionalInfoPlistContentFilePath: "AdditionalInfo.plist"
         )
     ],
     targets: [
         .executableTarget(
             name: "AppModule",
             path: ".",
+            exclude: [
+                "AdditionalInfo.plist"
+            ],
             resources: [
                 .process("Resources")
             ]

@@ -42,6 +42,10 @@ struct CapturedItems {
 
 enum SmartCapture {
 
+    // Hot-Path-Regel: Aufrufer müssen `suggestions` nur async und optional
+    // nutzen. Regeln (CaptureClassifier) antworten sofort; Speichern/Mic/UI
+    // warten nie auf dieses Modell.
+
     /// `true`, wenn das Gerät das Modell wirklich benutzen kann.
     static var isAvailable: Bool {
         #if canImport(FoundationModels)
