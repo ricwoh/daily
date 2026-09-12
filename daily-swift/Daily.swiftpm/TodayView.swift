@@ -8,6 +8,8 @@ struct TodayView: View {
     @State private var weatherIndex = 0
     @State private var showMic = false
     @StateObject private var briefing = MorningBriefingController()
+    /// Großes Morgenbriefing auf der Startseite vorerst ausgeblendet (Code bleibt).
+    private let showMorningBriefing = false
 
     var body: some View {
         NavigationStack {
@@ -29,9 +31,10 @@ struct TodayView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 18) {
-                            // Variante A: Skript-Briefing — eigener Block, Capture bleibt unberührt.
-                            MorningBriefingCard(briefing: briefing) {
-                                briefing.refresh(store: store)
+                            if showMorningBriefing {
+                                MorningBriefingCard(briefing: briefing) {
+                                    briefing.refresh(store: store)
+                                }
                             }
 
                             VStack(alignment: .leading, spacing: 10) {
@@ -85,7 +88,11 @@ struct TodayView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(isPresented: $showMic) { QuickCaptureSheet() }
-            .onAppear { briefing.refresh(store: store) }
+            .onAppear {
+                if showMorningBriefing {
+                    briefing.refresh(store: store)
+                }
+            }
             .onDisappear { briefing.cancel() }
         }
     }

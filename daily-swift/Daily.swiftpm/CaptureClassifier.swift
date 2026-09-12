@@ -39,7 +39,10 @@ enum CaptureClassifier {
         "räum", "räume", "putz", "putze", "wasch", "wasche", "gieß", "gieße",
         "meld", "melde", "schick", "schicke", "send", "sende", "druck",
         "drucke", "bestell", "bestelle", "storniere", "kündige", "prüf",
-        "prüfe", "check", "checke", "mach", "mache", "leer", "leere",
+        "prüfe", "mach", "mache", "leer", "leere",
+        // "check" allein ist zu mehrdeutig (engl. Verb, Bank, Slang) —
+        // nur klare Checkbox-/Abhak-Formen zählen als Aufgabe.
+        "abchecken", "abhaken", "abhak",
     ]
 
     /// Grundformen, meist am Satzende: "Milch kaufen", "Mutter anrufen".
@@ -49,6 +52,7 @@ enum CaptureClassifier {
         "waschen", "gießen", "melden", "schicken", "senden", "drucken",
         "bestellen", "stornieren", "kündigen", "prüfen", "abholen",
         "absagen", "zurückrufen", "aufschreiben", "mitnehmen", "einpacken",
+        "abchecken", "abhaken",
     ]
 
     /// Ganze Wendungen, die eine Aufgabe ankündigen.
@@ -56,6 +60,8 @@ enum CaptureClassifier {
         "nicht vergessen", "ich muss", "muss ich", "ich sollte", "sollte ich",
         "denk dran", "denke daran", "erinnere mich", "to-do", "todo",
         "auf die liste", "steht noch aus",
+        "auf die checkliste", "als aufgabe", "als todo", "checkbox",
+        "häkchen setzen",
     ]
 
     /// Wendungen, die ausdrücklich eine Notiz ankündigen.
@@ -215,6 +221,12 @@ enum CaptureClassifier {
     }
 
     /// Sucht eine ausdrückliche Uhrzeit: "14:30", "10 uhr", "um 8", "halb 3".
+    /// Öffentlich, damit SmartCapture gestrippte Zeiten nachziehen kann.
+    static func clockTime(in raw: String) -> (hour: Int, minute: Int)? {
+        timeOfDay(words: tokenize(raw.lowercased()))
+    }
+
+    /// Sucht eine ausdrückliche Uhrzeit: "14:30", "10 uhr", "um 8", "halb 3".
     private static func timeOfDay(words: [String]) -> (hour: Int, minute: Int)? {
         // "um 8 abends" meint 20 Uhr. Ohne jeden Hinweis meint eine sehr
         // kleine Zahl den Nachmittag — "halb 3 Training" ist 14:30, nicht 2:30.
@@ -249,7 +261,18 @@ enum CaptureClassifier {
             if word == "halb", idx + 1 < words.count, let h = Int(words[idx + 1]), (1...23).contains(h) {
                 return (adjust(h == 0 ? 23 : h - 1), 30)
             }
-            // "10 uhr", "10 uhr 30"
+            // "viertel vor/nach 3"
+            if word == "viertel", idx + 2 < words.count {
+                let mid = words[idx + 1]
+                if let h = Int(words[idx + 2]), (1...23).contains(h) {
+                    if mid == "nach" { return (adjust(h), 15) }
+                    if mid == "vor" {
+                        let hour = h == 0 ? 23 : h - 1
+                        return (adjust(hour), 45)
+                    }
+                }
+            }
+            // "10 uhr", "10 uhr 30", "um 10 uhr"
             if word == "uhr" {
                 if idx > 0, let h = Int(words[idx - 1]), (0...23).contains(h) {
                     var minute = 0
@@ -259,9 +282,30 @@ enum CaptureClassifier {
                     return (adjust(h), minute)
                 }
             }
-            // "um 8"
-            if word == "um", idx + 1 < words.count, let h = Int(words[idx + 1]), (0...23).contains(h) {
-                return (adjust(h), 0)
+            // "um 8" / "um 8:30"
+            if word == "um", idx + 1 < words.count {
+                let next = words[idx + 1]
+                if next.contains(":") {
+                    let parts = next.split(separator: ":")
+                    if parts.count == 2,
+                       let h = Int(parts[0]), let m = Int(parts[1]),
+                       (0...23).contains(h), (0...59).contains(m) {
+                        return (adjust(h), m)
+                    }
+                }
+                if let h = Int(next), (0...23).contains(h) {
+                    var minute = 0
+                    if idx + 2 < words.count {
+                        if words[idx + 2] == "uhr",
+                           idx + 3 < words.count,
+                           let m = Int(words[idx + 3]), (0...59).contains(m) {
+                            minute = m
+                        } else if let m = Int(words[idx + 2]), (0...59).contains(m) {
+                            minute = m
+                        }
+                    }
+                    return (adjust(h), minute)
+                }
             }
         }
         return nil
@@ -577,7 +621,53 @@ enum CaptureClassifier {
                             calendar: Calendar = .current) -> [CaptureSuggestion] {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return [] }
-        return splitIntoSegments(trimmed).map { classify($0, now: now, calendar: calendar) }
+        let items = splitIntoSegments(trimmed).map { classify($0, now: now, calendar: calendar) }
+        return exclusivePerSegment(items)
+    }
+
+    /// Pro Absicht genau ein Typ: wenn Text schon To-Do ist, keine Notiz dazu.
+    /// Termin bleibt unberührt (eigene Absicht mit Uhrzeit/Tag).
+    static func exclusivePerSegment(_ items: [CaptureSuggestion]) -> [CaptureSuggestion] {
+        guard items.count > 1 else { return items }
+        var result: [CaptureSuggestion] = []
+        for item in items {
+            if item.type == .note {
+                let noteKey = normalizeTitle(item.title)
+                let duplicateTodo = result.contains {
+                    $0.type == .todo && titlesOverlap(normalizeTitle($0.title), noteKey)
+                } || items.contains {
+                    $0.type == .todo && titlesOverlap(normalizeTitle($0.title), noteKey)
+                }
+                if duplicateTodo { continue }
+            }
+            if item.type == .todo {
+                // Bereits angelegte Notiz mit gleichem Inhalt entfernen.
+                result.removeAll {
+                    $0.type == .note && titlesOverlap(normalizeTitle($0.title), normalizeTitle(item.title))
+                }
+            }
+            result.append(item)
+        }
+        return result
+    }
+
+    private static func normalizeTitle(_ title: String) -> String {
+        title.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .joined(separator: " ")
+    }
+
+    private static func titlesOverlap(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        if a.contains(b) || b.contains(a) { return true }
+        let aw = Set(a.split(separator: " ").map(String.init))
+        let bw = Set(b.split(separator: " ").map(String.init))
+        guard !aw.isEmpty, !bw.isEmpty else { return false }
+        let shared = aw.intersection(bw)
+        // Mindestens die Hälfte der kürzeren Titel-Wörter gemeinsam.
+        return Double(shared.count) >= Double(min(aw.count, bw.count)) * 0.5
     }
 
 }

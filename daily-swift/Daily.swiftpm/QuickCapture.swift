@@ -5,6 +5,11 @@ import AVFoundation
 // MARK: - Schnellerfassung (Mic-Button)
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 
+/// Hält die aktuelle Recognition-Request für den Audio-Tap (nicht MainActor-gebunden).
+private final class SpeechRequestBox: @unchecked Sendable {
+    var request: SFSpeechAudioBufferRecognitionRequest?
+}
+
 @MainActor
 final class SpeechManager: ObservableObject {
     @Published var transcript = ""
@@ -19,12 +24,25 @@ final class SpeechManager: ObservableObject {
     @Published var prefersOnDevice = false
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    /// Vom Audio-Tap und MainActor gemeinsam genutzt — append ist thread-sicher seitens SFSpeech.
+    private let requestBox = SpeechRequestBox()
     private var task: SFSpeechRecognitionTask?
     private let engine = AVAudioEngine()
     private var hasInputTap = false
     private var wantsRecording = false
     private var receivedAudioFrames = false
+    /// Abgeschlossene Äußerungen dieser Session — überleben SFSpeech-Pausen/Neustarts.
+    private var committedTranscript = ""
+    /// Verhindert, dass leere Partial-Results nach einer Pause den Text löschen.
+    private var lastNonemptyHypothesis = ""
+    private var isRestartingRecognition = false
+    /// Verwirft Callbacks einer abgelösten Recognition-Task nach Pause-Neustart.
+    private var recognitionGeneration = 0
+
+    private var request: SFSpeechAudioBufferRecognitionRequest? {
+        get { requestBox.request }
+        set { requestBox.request = newValue }
+    }
 
     func requestAuth() {
         requestSpeechAuth(startAfterAuthorization: false)
@@ -38,6 +56,7 @@ final class SpeechManager: ObservableObject {
 
     func stop() {
         wantsRecording = false
+        isRestartingRecognition = false
         finishRecording(cancelTask: true)
     }
 
@@ -86,7 +105,7 @@ final class SpeechManager: ObservableObject {
         }
     }
 
-    private func beginRecording() {
+    private func beginRecording(resetSession: Bool = true) {
         guard authorized && micAuthorized else {
             ensureSpeechAuthorization(startAfterAuthorization: true)
             return
@@ -97,10 +116,19 @@ final class SpeechManager: ObservableObject {
             return
         }
 
-        finishRecording(cancelTask: true, markStopped: false)
-        transcript = ""
+        // Engine/Tap nur hart stoppen, wenn wir neu starten — nicht den
+        // committed Text einer laufenden Session löschen.
+        tearDownRecognition(cancelTask: true, stopEngine: true)
+        recognitionGeneration += 1
+        if resetSession {
+            committedTranscript = ""
+            lastNonemptyHypothesis = ""
+            transcript = ""
+            transcriptionAlternatives = []
+        }
         errorMessage = nil
         receivedAudioFrames = false
+        isRestartingRecognition = false
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
@@ -109,18 +137,6 @@ final class SpeechManager: ObservableObject {
             try audioSession.setActive(true)
 
             let inputNode = engine.inputNode
-            let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
-            recognitionRequest.shouldReportPartialResults = true
-            // On-Device, wenn das Gerät es für de-DE kann — spart Latenz/Netz,
-            // bremst die UI nicht (läuft im Speech-Callback).
-            let onDevice = recognizer.supportsOnDeviceRecognition
-            prefersOnDevice = onDevice
-            if onDevice {
-                recognitionRequest.requiresOnDeviceRecognition = true
-            }
-            request = recognitionRequest
-            transcriptionAlternatives = []
-
             let recordingFormat = inputNode.outputFormat(forBus: 0)
             guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
                 errorMessage = "Mikrofon liefert kein Signal — bitte Berechtigung prüfen."
@@ -128,64 +144,173 @@ final class SpeechManager: ObservableObject {
                 return
             }
 
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self, weak recognitionRequest] buffer, _ in
-                recognitionRequest?.append(buffer)
-                let frames = Int(buffer.frameLength)
-                guard frames > 0 else { return }
-                Task { @MainActor in
-                    self?.receivedAudioFrames = true
+            // Tap zeigt immer auf `requestBox`, damit nach Pause/Neustart
+            // derselbe Audio-Pfad in die neue Recognition-Request schreibt.
+            if !hasInputTap {
+                let box = requestBox
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
+                    box.request?.append(buffer)
+                    let frames = Int(buffer.frameLength)
+                    guard frames > 0 else { return }
+                    Task { @MainActor in
+                        self?.receivedAudioFrames = true
+                    }
+                    guard let channel = buffer.floatChannelData?[0] else { return }
+                    var sum: Float = 0
+                    for i in 0..<frames {
+                        let s = channel[i]
+                        sum += s * s
+                    }
+                    let rms = sqrt(sum / Float(frames))
+                    let normalized = CGFloat(min(1, max(0, rms * 12)))
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.level = self.level * 0.6 + normalized * 0.4
+                    }
                 }
-                guard let channel = buffer.floatChannelData?[0] else { return }
-                var sum: Float = 0
-                for i in 0..<frames {
-                    let s = channel[i]
-                    sum += s * s
-                }
-                let rms = sqrt(sum / Float(frames))
-                let normalized = CGFloat(min(1, max(0, rms * 12)))
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.level = self.level * 0.6 + normalized * 0.4
-                }
+                hasInputTap = true
             }
-            hasInputTap = true
 
-            engine.prepare()
-            try engine.start()
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
             isRecording = true
             startAudioWatchdog()
+            startRecognitionTask(with: recognizer)
+        } catch {
+            errorMessage = "Aufnahme konnte nicht gestartet werden: \(error.localizedDescription)"
+            finishRecording(cancelTask: true)
+        }
+    }
 
-            task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if let result {
-                        let best = result.bestTranscription.formattedString
-                        self.transcript = best
-                        // Nur finale Alternativen — sonst flackert die Liste beim Diktieren.
-                        if result.isFinal {
-                            let alts = result.transcriptions
-                                .map(\.formattedString)
-                                .filter { !$0.isEmpty && $0 != best }
-                            // Einzigartige Lesarten, max. 3 — UI bleibt leicht.
-                            var unique: [String] = []
-                            for a in alts where !unique.contains(a) {
-                                unique.append(a)
-                                if unique.count == 3 { break }
-                            }
-                            self.transcriptionAlternatives = unique
+    /// Startet nur die SFSpeech-Anfrage neu — Engine und committed Text bleiben.
+    private func startRecognitionTask(with recognizer: SFSpeechRecognizer) {
+        let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
+        recognitionRequest.shouldReportPartialResults = true
+        // On-Device, wenn das Gerät es für de-DE kann — spart Latenz/Netz,
+        // bremst die UI nicht (läuft im Speech-Callback).
+        let onDevice = recognizer.supportsOnDeviceRecognition
+        prefersOnDevice = onDevice
+        if onDevice {
+            recognitionRequest.requiresOnDeviceRecognition = true
+        }
+        request = recognitionRequest
+        let generation = recognitionGeneration
+
+        task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.recognitionGeneration == generation else { return }
+                if self.isRestartingRecognition { return }
+
+                if let result {
+                    let best = result.bestTranscription.formattedString
+                    self.applyHypothesis(best, isFinal: result.isFinal)
+
+                    // Nur finale Alternativen — sonst flackert die Liste beim Diktieren.
+                    if result.isFinal {
+                        let alts = result.transcriptions
+                            .map(\.formattedString)
+                            .filter { !$0.isEmpty && $0 != best }
+                        var unique: [String] = []
+                        for a in alts where !unique.contains(a) {
+                            unique.append(a)
+                            if unique.count == 3 { break }
                         }
+                        self.transcriptionAlternatives = unique
                     }
-                    if error != nil || result?.isFinal == true {
-                        if error != nil {
-                            self.errorMessage = "Spracherkennung-Fehler: \(error?.localizedDescription ?? "unbekannt")"
-                        }
+                }
+
+                // SFSpeech beendet die Task nach einer Sprechpause (isFinal).
+                // Session soll weiterlaufen: Segment committen, Task neu starten,
+                // committed Text und UI-Vorschau behalten.
+                if result?.isFinal == true {
+                    if self.wantsRecording {
+                        self.restartRecognitionAfterUtterance()
+                    } else {
+                        self.finishRecording(cancelTask: false)
+                    }
+                    return
+                }
+
+                if error != nil {
+                    // Leere/Abort-Fehler nach Pause: Text behalten, ggf. neu anbinden.
+                    if self.wantsRecording {
+                        self.restartRecognitionAfterUtterance()
+                    } else {
+                        self.errorMessage = "Spracherkennung-Fehler: \(error?.localizedDescription ?? "unbekannt")"
                         self.finishRecording(cancelTask: false)
                     }
                 }
             }
-        } catch {
-            errorMessage = "Aufnahme konnte nicht gestartet werden: \(error.localizedDescription)"
-            finishRecording(cancelTask: true)
+        }
+    }
+
+    /// Partial/Final in die Session schreiben — nie committed Segmente löschen.
+    private func applyHypothesis(_ best: String, isFinal: Bool) {
+        let trimmed = best.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Leere Partials nach Pause würden sonst Notiz + Vorschau platt machen.
+        if trimmed.isEmpty && !isFinal {
+            transcript = Self.join(committed: committedTranscript, current: lastNonemptyHypothesis)
+            return
+        }
+
+        if !trimmed.isEmpty {
+            lastNonemptyHypothesis = trimmed
+        }
+
+        let current = trimmed.isEmpty ? lastNonemptyHypothesis : trimmed
+        transcript = Self.join(committed: committedTranscript, current: current)
+
+        if isFinal {
+            committedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastNonemptyHypothesis = ""
+            transcript = committedTranscript
+        }
+    }
+
+    private static func join(committed: String, current: String) -> String {
+        let left = committed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if left.isEmpty { return right }
+        if right.isEmpty { return left }
+        return left + " " + right
+    }
+
+    private func restartRecognitionAfterUtterance() {
+        guard wantsRecording, let recognizer, recognizer.isAvailable else {
+            finishRecording(cancelTask: false)
+            return
+        }
+        isRestartingRecognition = true
+        recognitionGeneration += 1
+        // Nur Recognition-Task/Request beenden — Engine + Tap + committed bleiben.
+        request?.endAudio()
+        request = nil
+        task?.cancel()
+        task = nil
+        isRestartingRecognition = false
+        startRecognitionTask(with: recognizer)
+    }
+
+    private func tearDownRecognition(cancelTask: Bool, stopEngine: Bool) {
+        request?.endAudio()
+        request = nil
+        if cancelTask {
+            task?.cancel()
+        }
+        task = nil
+
+        if stopEngine {
+            if engine.isRunning {
+                engine.stop()
+            }
+            if hasInputTap {
+                engine.inputNode.removeTap(onBus: 0)
+                hasInputTap = false
+            }
         }
     }
 
@@ -221,22 +346,11 @@ final class SpeechManager: ObservableObject {
         if markStopped {
             wantsRecording = false
         }
-        if engine.isRunning {
-            engine.stop()
-        }
-        if hasInputTap {
-            engine.inputNode.removeTap(onBus: 0)
-            hasInputTap = false
-        }
-        request?.endAudio()
-        request = nil
-        if cancelTask {
-            task?.cancel()
-        }
-        task = nil
+        tearDownRecognition(cancelTask: cancelTask, stopEngine: true)
         isRecording = false
         level = 0
         receivedAudioFrames = false
+        isRestartingRecognition = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
@@ -400,9 +514,12 @@ struct QuickCaptureSheet: View {
             smartTask?.cancel()
         }
         .onChange(of: speech.transcript) { _, newValue in
-            if !textFocused {
-                text = newValue
-            }
+            // Nie leeren Partial nach Pause in die Notiz übernehmen — sonst
+            // verschwinden schon erkannte Segmente/Vorschau-Einträge.
+            guard !textFocused else { return }
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return }
+            text = newValue
         }
         .onChange(of: textFocused) { _, focused in
             if focused {
@@ -430,10 +547,14 @@ struct QuickCaptureSheet: View {
 
     private func applySuggestion(for input: String) {
         // Die Regeln antworten sofort — es soll nie ein leeres Feld stehen,
-        // während das Modell nachdenkt.
-        suggestions = CaptureClassifier.classifyAll(input)
-        usedSmartCapture = false
-        applySingleDefaults()
+        // während das Modell nachdenkt. Bestehende Vorschläge nur ersetzen,
+        // wenn Regeln etwas liefern (nicht bei kurzzeitig leerem Partial).
+        let rules = CaptureClassifier.classifyAll(input)
+        if !rules.isEmpty || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            suggestions = rules
+            usedSmartCapture = false
+            applySingleDefaults()
+        }
         scheduleSmartCapture(for: input)
     }
 
@@ -450,19 +571,21 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Fragt Apple Intelligence, wenn das Gerät es kann. Beim Diktieren ändert
-    /// sich der Text ständig, deshalb erst nach einer kurzen Pause — und jede
-    /// neue Änderung wirft die vorige Anfrage weg.
+    /// Fragt Apple Intelligence früh mit, schon während des Sprechens.
+    /// Debounce ist kurz; Regeln bleiben sichtbar. Speichern wartet nie.
     private func scheduleSmartCapture(for input: String) {
         guard SmartCapture.isAvailable else { return }
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3 else { return }
         smartTask?.cancel()
         smartTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 900_000_000)
+            // Früh anbinden (Hot-Path bleibt Regeln); nicht erst nach langer Pause.
+            try? await Task.sleep(nanoseconds: 350_000_000)
             if Task.isCancelled { return }
             let smarter = await SmartCapture.suggestions(for: input)
             if Task.isCancelled { return }
             // Nur übernehmen, wenn der Text inzwischen nicht weitergelaufen ist.
-            guard let smarter, input == text else { return }
+            guard let smarter, !smarter.isEmpty, input == text else { return }
             suggestions = smarter
             usedSmartCapture = true
             applySingleDefaults()

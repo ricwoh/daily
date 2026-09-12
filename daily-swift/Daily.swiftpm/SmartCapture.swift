@@ -22,10 +22,10 @@ struct CapturedItem {
     @Guide(description: "Genau eines dieser Wörter: aufgabe, termin, notiz")
     var kind: String
 
-    @Guide(description: "Kurzer Titel in der Sprache der Eingabe, ohne Einleitungen wie 'Notiz an mich'")
+    @Guide(description: "Kurzer Titel in der Sprache der Eingabe, ohne Einleitungen wie 'Notiz an mich'. Uhrzeiten und Tageszeiten aus dem Text behalten.")
     var title: String
 
-    @Guide(description: "Die Zeitangabe wörtlich aus dem Text, zum Beispiel 'morgen 13:30' oder 'Freitag 17:45'. Leerer Text, wenn keine genannt wurde. Rechne kein Datum aus.")
+    @Guide(description: "Die Zeitangabe wörtlich aus dem Text, inklusive Uhrzeit — zum Beispiel 'morgen 13:30', 'Freitag 17:45', 'um 10 Uhr', 'halb 3'. Niemals die Uhrzeit weglassen, wenn sie im Text vorkommt. Leerer Text nur, wenn wirklich keine Zeit genannt wurde. Rechne kein Datum aus.")
     var when: String
 
     @Guide(description: "Dauer eines Termins in Minuten, 60 wenn nichts gesagt wurde, sonst 0")
@@ -35,7 +35,7 @@ struct CapturedItem {
 @available(iOS 26.0, *)
 @Generable
 struct CapturedItems {
-    @Guide(description: "Ein Eintrag je eigenständiger Absicht in der Eingabe")
+    @Guide(description: "Ein Eintrag je eigenständiger Absicht in der Eingabe. Nie gleichzeitig Notiz und Aufgabe für denselben Satzteil.")
     var items: [CapturedItem]
 }
 #endif
@@ -66,12 +66,15 @@ enum SmartCapture {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
+        let rules = CaptureClassifier.classifyAll(trimmed, now: now)
+
         do {
             let session = LanguageModelSession()
             let result = try await session.respond(to: prompt(for: trimmed, now: now),
                                                    generating: CapturedItems.self)
-            let items = result.content.items.compactMap { convert($0, now: now) }
-            return items.isEmpty ? nil : items
+            let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
+            let merged = reconcile(ai: items, rules: rules, original: trimmed, now: now)
+            return merged.isEmpty ? nil : merged
         } catch {
             // Modell überlastet, abgeschaltet, Anfrage abgelehnt — egal,
             // die Regeln fangen es auf.
@@ -92,15 +95,17 @@ enum SmartCapture {
 
         Zerlege den Text in einzelne Absichten. Jede Absicht ist etwas, das
         man tun, sich merken oder wahrnehmen kann. Für jede Absicht:
-        - kind: "aufgabe" wenn etwas zu erledigen ist,
+        - kind: "aufgabe" wenn etwas zu erledigen ist (To-Do/Checkbox),
                 "termin" wenn eine Uhrzeit, ein Tag oder eine Dauer genannt wird,
                 "notiz" wenn es nur festgehalten werden soll.
+                Pro Satzteil genau EIN kind — nie Aufgabe und Notiz parallel.
         - title: worum es geht, mit allen wichtigen Angaben aus dem Text.
-                 Namen, Sorten und Orte gehören in den Titel.
+                 Namen, Sorten, Orte und Uhrzeiten gehören in den Titel bzw. after when.
                  Weglassen: Einleitungen wie "Notiz an mich", "ich muss noch".
-        - when: die Zeitangabe wörtlich abschreiben, zum Beispiel "morgen 13:30"
-                oder "Freitag 17:45". Rechne selbst kein Datum aus.
-                Leerer Text, wenn keine genannt wurde.
+        - when: die Zeitangabe wörtlich abschreiben, IMMER inklusive Uhrzeit,
+                zum Beispiel "morgen 13:30", "Freitag um 17:45", "heute 10 Uhr".
+                Uhrzeiten NIEMALS weglassen oder runden. Rechne selbst kein Datum aus.
+                Leerer Text nur, wenn keine Zeit genannt wurde.
         - durationMinutes: bei einem Termin die genannte Dauer in Minuten,
                 60 wenn keine genannt wurde. Sonst 0.
 
@@ -112,6 +117,8 @@ enum SmartCapture {
         - Der Text stammt aus Spracherkennung und kann Fehler enthalten.
           Erfinde nichts dazu, lass Unverständliches lieber weg.
         - Enthält der Text nur eine Absicht, gib genau einen Eintrag zurück.
+        - "check" allein ohne Checkbox-/Aufgaben-Kontext ist keine Aufgabe.
+        - Wird etwas zur Aufgabe, lege KEINE zusätzliche Notiz dafür an.
 
         Beispiel:
         Eingabe: "Am Freitag bin ich mit Jacek um 17:45 bouldern ich muss noch
@@ -121,6 +128,10 @@ enum SmartCapture {
         aufgabe "Eiscreme kaufen, Vanille", when leer;
         termin "Fußball schauen", when "morgen", 60 Minuten.
 
+        Beispiel Uhrzeit behalten:
+        Eingabe: "Arzttermin morgen um 10 Uhr"
+        Ergebnis: ein Eintrag — termin "Arzttermin", when "morgen um 10 Uhr", 60.
+
         Text: \(text)
         """
     }
@@ -129,15 +140,24 @@ enum SmartCapture {
 
     #if canImport(FoundationModels)
     @available(iOS 26.0, *)
-    private static func convert(_ item: CapturedItem, now: Date) -> CaptureSuggestion? {
+    private static func convert(_ item: CapturedItem, source: String, now: Date) -> CaptureSuggestion? {
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
 
-        // Erst der Fall, dass doch ein fertiges Datum kam, sonst rechnen die
-        // Regeln die wörtliche Angabe aus.
-        let date = validDate(parseDate(item.when)
-                             ?? CaptureClassifier.date(from: item.when, now: now),
-                             now: now)
+        let whenRaw = item.when.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Erst Modell-when, dann Titel — Gesamtsource nur als letzte Reserve,
+        // sonst erbt jedes Segment die Uhrzeit eines anderen.
+        let date = validDate(
+            parseDate(whenRaw)
+                ?? CaptureClassifier.date(from: whenRaw, now: now)
+                ?? CaptureClassifier.date(from: title, now: now)
+                ?? dateByInjectingClock(whenRaw: whenRaw, title: title, source: title, now: now)
+                ?? (whenRaw.isEmpty
+                    ? dateByInjectingClock(whenRaw: whenRaw, title: title, source: source, now: now)
+                    : nil),
+            now: now
+        )
+
         let type: CaptureType
         switch item.kind.lowercased() {
         case let k where k.hasPrefix("aufgabe"): type = .todo
@@ -145,11 +165,113 @@ enum SmartCapture {
         default:                                 type = .note
         }
 
-        return CaptureSuggestion(type: type, title: title, date: date,
+        // Uhrzeit am eigenen Titel/when → Termin. Nicht die Uhrzeit eines
+        // anderen Segments aus dem Gesamtsource auf To-Dos legen.
+        let resolvedType: CaptureType
+        if type != .event,
+           date != nil,
+           CaptureClassifier.clockTime(in: whenRaw + " " + title) != nil {
+            resolvedType = .event
+        } else {
+            resolvedType = type
+        }
+
+        return CaptureSuggestion(type: resolvedType, title: title, date: date,
                                  durationHours: hours(from: item.durationMinutes),
                                  whenLabel: whenLabel(for: date, now: now))
     }
     #endif
+
+    /// Wenn das Modell "morgen" ohne "10 Uhr" liefert, Uhrzeit aus Titel/Quelle nachziehen.
+    private static func dateByInjectingClock(whenRaw: String, title: String, source: String,
+                                             now: Date) -> Date? {
+        let clock = CaptureClassifier.clockTime(in: whenRaw)
+            ?? CaptureClassifier.clockTime(in: title)
+            ?? CaptureClassifier.clockTime(in: source)
+        guard let clock else {
+            return nil
+        }
+        let dayPhrase = whenRaw.isEmpty ? title : whenRaw
+        let phrase = "\(dayPhrase) \(clock.hour):\(String(format: "%02d", clock.minute))"
+        return CaptureClassifier.date(from: phrase, now: now)
+            ?? CaptureClassifier.date(from: "\(source)", now: now)
+    }
+
+    /// KI-Ergebnis mit Regel-Detektoren zusammenführen: Uhrzeiten retten,
+    /// Notiz+To-Do für dieselbe Absicht vermeiden, nie leerer als Regeln.
+    private static func reconcile(ai: [CaptureSuggestion],
+                                  rules: [CaptureSuggestion],
+                                  original: String,
+                                  now: Date) -> [CaptureSuggestion] {
+        var merged: [CaptureSuggestion] = ai.isEmpty ? rules : ai
+
+        // Fehlende Uhrzeiten aus Regel-Vorschlägen / Titel nachziehen.
+        merged = merged.enumerated().map { index, item in
+            var next = item
+            let needsClock = next.date == nil
+                || CaptureClassifier.clockTime(in: next.title) != nil && hourMinute(next.date) == (9, 0)
+
+            guard needsClock else { return next }
+
+            if let ruleMatch = bestRuleMatch(for: next, in: rules, index: index),
+               let ruleDate = ruleMatch.date {
+                next.date = ruleDate
+                next.durationHours = max(next.durationHours, ruleMatch.durationHours)
+                if next.type != .event, ruleMatch.type == .event {
+                    next.type = .event
+                }
+                next.whenLabel = whenLabel(for: next.date, now: now)
+                return next
+            }
+
+            // Nur aus dem eigenen Titel rekonstruieren — nicht die Uhrzeit
+            // eines anderen Segments auf alle Einträge legen.
+            if let own = CaptureClassifier.date(from: next.title, now: now),
+               CaptureClassifier.clockTime(in: next.title) != nil {
+                next.date = validDate(own, now: now)
+                if next.type == .note { next.type = .event }
+                next.whenLabel = whenLabel(for: next.date, now: now)
+            } else if merged.count == 1,
+                      let restored = CaptureClassifier.date(from: original, now: now),
+                      CaptureClassifier.clockTime(in: original) != nil {
+                next.date = validDate(restored, now: now)
+                if next.type == .note { next.type = .event }
+                next.whenLabel = whenLabel(for: next.date, now: now)
+            }
+            return next
+        }
+
+        merged = CaptureClassifier.exclusivePerSegment(merged)
+
+        // Wenn KI alles verworfen hat, Regeln behalten.
+        if merged.isEmpty { return rules }
+        return merged
+    }
+
+    private static func bestRuleMatch(for item: CaptureSuggestion,
+                                      in rules: [CaptureSuggestion],
+                                      index: Int) -> CaptureSuggestion? {
+        if index < rules.count,
+           titlesLooselyMatch(rules[index].title, item.title) || rules.count == 1 {
+            return rules[index]
+        }
+        return rules.first { titlesLooselyMatch($0.title, item.title) && $0.date != nil }
+            ?? rules.first { titlesLooselyMatch($0.title, item.title) }
+    }
+
+    private static func hourMinute(_ date: Date?) -> (Int, Int)? {
+        guard let date else { return nil }
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private static func titlesLooselyMatch(_ a: String, _ b: String) -> Bool {
+        let na = a.lowercased()
+        let nb = b.lowercased()
+        if na == nb { return true }
+        if na.contains(nb) || nb.contains(na) { return true }
+        return false
+    }
 
     /// Das Modell verrechnet sich bei Wochentagen. Ein Termin, der vor heute
     /// liegt, war nie gemeint — dann lieber gar kein Datum, als eines, das
@@ -198,7 +320,7 @@ private extension DateFormatter {
     }()
 
     /// Was das Modell realistischerweise zurückgibt.
-    static let promptDateFormats: [DateFormatter] = 
+    static let promptDateFormats: [DateFormatter] =
         ["yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"].map { format in
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
