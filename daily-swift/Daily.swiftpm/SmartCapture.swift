@@ -88,6 +88,8 @@ enum SmartCapture {
 
     /// Verfeinert genau ein Segment. Behält `preserving.id`, wipet keine Geschwister.
     /// Hot-Path: Aufrufer awaiten das nie für Mic/UI/Speichern.
+    /// Wichtig: nie mehrere committed Drafts zu einem Eintrag zusammenziehen —
+    /// Attribution „Von Apple Intelligence…“ gilt nur Titel/Typ/when dieses Segments.
     static func refineSegment(_ raw: String,
                               preserving draft: CaptureSuggestion,
                               now: Date = Date()) async -> CaptureSuggestion? {
@@ -104,10 +106,11 @@ enum SmartCapture {
             // Segment-Prompt: genau eine Absicht — Session-Split bleibt Regel-Sache.
             let result = try await session.respond(to: segmentPrompt(for: trimmed, now: now),
                                                    generating: CapturedItems.self)
+            // Strikt ein Item: auch wenn das Modell mehrere liefert, nie Session-Merge.
             let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
-            // Nur erstes Item — ein gesprochenes Segment, keine Session-Liste.
-            let one = items.prefix(1).map { $0 }
-            var merged = reconcile(ai: Array(one), rules: rules, original: trimmed, now: now)
+            let one = Array(items.prefix(1))
+            var merged = reconcile(ai: one, rules: rules, original: trimmed, now: now)
+            // reconcile darf hier nie >1 aus Regeln kollabieren — rules.count == 1.
             merged = CaptureClassifier.exclusivePerSegment(merged)
             guard var first = merged.first else { return nil }
             first = CaptureSuggestion(id: draft.id,
@@ -206,11 +209,12 @@ enum SmartCapture {
         Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
 
         Gib genau einen Eintrag zurück (items-Länge 1). Nicht weiter aufteilen.
+        Andere Drafts der Session existieren separat — nicht mit diesem Text mergen.
         - kind: "aufgabe" | "termin" | "notiz"
-          • mit Person + Wochentag/Tag → termin
+          • mit Person + Wochentag/Tag/Uhrzeit → termin
           • Vergangenheit / Erzählung → notiz
           • Einkauf / Imperativ / Infinitiv-Erledigung → aufgabe
-        - title: kurz, ohne Einleitungen
+        - title: kurz, ohne Einleitungen („ich muss“, „und dann“)
         - when: Zeitangabe wörtlich inkl. Uhrzeit, sonst leer
         - durationMinutes: Termin 60 default, sonst 0
 

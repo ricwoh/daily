@@ -14,7 +14,9 @@ SEGMENT_CUES = [
     ["erinnere"], ["erinner"],
     ["außerdem"], ["ausserdem"], ["danach"], ["übrigens"], ["uebrigens"],
     ["und", "dann"], ["dann", "noch"], ["und", "noch"],
+    ["ich", "muss"], ["ich", "soll"], ["ich", "will"],
     ["ich", "muss", "noch"], ["ich", "soll", "noch"], ["ich", "will", "noch"],
+    ["muss", "ich"], ["soll", "ich"],
     ["ich", "bin", "verabredet"], ["ich", "treffe"], ["ich", "habe", "termin"],
     ["termin", "mit"], ["aufgabe"],
 ]
@@ -84,9 +86,37 @@ MIT_NON_PERSON = {
     "dem", "der", "den", "des", "einem", "einer", "einen",
     "ihm", "uns", "euch",
 }
+DAY_PARTS = {
+    "früh", "morgens", "vormittag", "vormittags",
+    "mittag", "mittags", "nachmittag", "nachmittags",
+    "abend", "abends", "nacht", "nachts",
+}
 PLACE_PREP = {"im", "in", "am", "beim", "bei", "aufs", "auf", "zum", "zur"}
 DAY_MIT = {"mit", "heute", "morgen", "übermorgen", "uebermorgen"}
 MEETING_CUES = ["verabredet", "treffen", "treffe", "meeting", "besprechung"]
+
+
+def is_compact_clock(word: str) -> bool:
+    if len(word) != 4 or not word.isdigit():
+        return False
+    h, m = int(word[:2]), int(word[2:])
+    return 0 <= h <= 23 and 0 <= m <= 59
+
+
+def looks_like_und_obligation(lower: list[str], index: int) -> bool:
+    if index < 2 or index >= len(lower) or lower[index] != "und":
+        return False
+    if index + 1 < len(lower) and lower[index + 1] in ("dann", "noch"):
+        return False
+    window = lower[index + 1:index + 7]
+    if not any(w in TODO_INF for w in window):
+        return False
+    if "noch" in window:
+        return True
+    for i, w in enumerate(window):
+        if w in TODO_INF and i <= 4:
+            return True
+    return False
 
 
 def matches_cue(lower: list[str], index: int) -> bool:
@@ -94,7 +124,7 @@ def matches_cue(lower: list[str], index: int) -> bool:
         end = index + len(cue)
         if end <= len(lower) and lower[index:end] == cue:
             return True
-    return False
+    return looks_like_und_obligation(lower, index)
 
 
 def split_at_cues(sentence: str) -> list[str]:
@@ -135,7 +165,14 @@ def appointment_start_index(words: list[str]) -> int | None:
             continue
         end = min(i + 12, len(words))
         window = words[i + 1:end]
-        if any(w in WEEKDAYS or w in RELATIVE_DAYS for w in window):
+        if any(
+            w in WEEKDAYS
+            or w in RELATIVE_DAYS
+            or w in DAY_PARTS
+            or is_compact_clock(w)
+            or ":" in w
+            for w in window
+        ):
             return i
     return None
 
@@ -167,6 +204,8 @@ def anchor_kind(word: str, is_first: bool, past_context: bool) -> str | None:
         left = word.split(":", 1)[0]
         if left.isdigit():
             return "event"
+    if is_compact_clock(word):
+        return "event"
     if past_context:
         return None
     if word in TODO_INF or (is_first and word in TODO_IMP):
@@ -201,6 +240,16 @@ def boundary(anchor: int, floor: int, lower: list[str], prev: str, nxt: str) -> 
             return candidate
         if (lower[anchor] in SOFT_EVENT or lower[anchor] in EVENT_ANCHOR) and anchor >= 2:
             return anchor
+    if prev == "event" and nxt == "todo":
+        index = floor + 1
+        while index < anchor:
+            if lower[index] in {
+                "ich", "und", "außerdem", "ausserdem", "danach", "übrigens", "uebrigens",
+            } and index >= 2:
+                return index
+            index += 1
+        if (lower[anchor] in TODO_INF or lower[anchor] in TODO_IMP) and anchor >= 3:
+            return anchor
     if nxt == "note" and prev != "note":
         if lower[anchor] in PAST_STARTERS:
             return anchor
@@ -213,6 +262,13 @@ def boundary(anchor: int, floor: int, lower: list[str], prev: str, nxt: str) -> 
                 and anchor >= 2
             ):
                 return anchor
+    return None
+
+
+def und_todo_cut(floor: int, anchor: int, lower: list[str]) -> int | None:
+    for i in range(floor + 1, anchor):
+        if lower[i] == "und" and i >= 2:
+            return i
     return None
 
 
@@ -255,6 +311,10 @@ def split_at_type_changes(sentence: str) -> list[str]:
             cut = boundary(anchor[0], previous[0], lower, previous[1], anchor[1])
             if cut is not None and cut > (cuts[-1] if cuts else 0) + 1 and cut < len(words):
                 cuts.append(cut)
+        elif anchor[1] == "todo" and previous[1] == "todo":
+            und = und_todo_cut(previous[0], anchor[0], lower)
+            if und is not None and und > (cuts[-1] if cuts else 0) + 1 and und < len(words):
+                cuts.append(und)
         previous = anchor
     if not cuts:
         return [sentence]
@@ -365,8 +425,13 @@ def classify_kind(raw: str) -> str:
         return "note"
     if looks_like_past(words) and not looks_like_strong_todo(text, words):
         return "note"
-    # Uhrzeit → Termin (wie CaptureClassifier.timeOfDay).
-    if "uhr" in words or "halb" in words or any(":" in w for w in words):
+    # Uhrzeit → Termin (wie CaptureClassifier.timeOfDay), inkl. „1330“.
+    if (
+        "uhr" in words
+        or "halb" in words
+        or any(":" in w for w in words)
+        or any(is_compact_clock(w) for w in words)
+    ):
         return "event"
     day = day_offset(words)
     if (looks_like_appointment(words) or looks_like_meeting(text, words)) and day is not None:
@@ -433,6 +498,15 @@ CASES: list[tuple] = [
         3,
         "rico three-intent",
         ["todo", "event", "note"],
+    ),
+    # Rico: Aufstehen / Saskia / Zimmer / Rosen — Pflicht-Cues + Und-Split.
+    (
+        "Morgen um 4:30 Uhr steh ich auf und dann gehe ich später noch mit Saskia "
+        "am Nachmittag so 1330 wahrscheinlich im Dienst Ich muss mein Zimmer noch "
+        "aufräumen Und neue Rosen noch kaufen",
+        4,
+        "rico wake-saskia-chores",
+        ["event", "event", "todo", "todo"],
     ),
 ]
 

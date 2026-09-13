@@ -236,12 +236,19 @@ enum CaptureClassifier {
         "heute", "morgen", "übermorgen", "uebermorgen",
     ]
 
-    /// „mit Saskia … am Freitag / morgen“ — Termin ohne „verabredet“/Uhr.
+    /// „mit Saskia … am Freitag / morgen / Nachmittag / 1330“ — Termin ohne „verabredet“.
     private static func looksLikeAppointment(words: [String]) -> Bool {
         appointmentStartIndex(in: words) != nil
     }
 
-    /// Index von „mit“ + Person + Tageshinweis im Fenster danach.
+    /// Kompakte Spracherkennungs-Uhrzeit: „1330“ → 13:30.
+    private static func isCompactClock(_ word: String) -> Bool {
+        guard word.count == 4, Int(word) != nil else { return false }
+        let h = Int(word.prefix(2))!, m = Int(word.suffix(2))!
+        return (0...23).contains(h) && (0...59).contains(m)
+    }
+
+    /// Index von „mit“ + Person + Tages-/Zeit-Hinweis im Fenster danach.
     private static func appointmentStartIndex(in words: [String]) -> Int? {
         guard words.count >= 3 else { return nil }
         for i in 0..<(words.count - 1) where words[i] == "mit" {
@@ -251,7 +258,13 @@ enum CaptureClassifier {
             if todoInfinitives.contains(person) || todoImperatives.contains(person) { continue }
             let end = min(i + 12, words.count)
             let window = words[(i + 1)..<end]
-            if window.contains(where: { weekdays[$0] != nil || relativeDays.contains($0) }) {
+            if window.contains(where: {
+                weekdays[$0] != nil
+                    || relativeDays.contains($0)
+                    || dayParts[$0] != nil
+                    || isCompactClock($0)
+                    || $0.contains(":")
+            }) {
                 return i
             }
         }
@@ -561,7 +574,10 @@ enum CaptureClassifier {
         ["erinnere"], ["erinner"],
         ["außerdem"], ["ausserdem"], ["danach"], ["übrigens"], ["uebrigens"],
         ["und", "dann"], ["dann", "noch"], ["und", "noch"],
+        // Pflicht-Einstieg auch ohne direktes „noch“: „Ich muss mein Zimmer…“
+        ["ich", "muss"], ["ich", "soll"], ["ich", "will"],
         ["ich", "muss", "noch"], ["ich", "soll", "noch"], ["ich", "will", "noch"],
+        ["muss", "ich"], ["soll", "ich"],
         ["ich", "bin", "verabredet"], ["ich", "treffe"], ["ich", "habe", "termin"],
         ["termin", "mit"], ["aufgabe"],
     ]
@@ -682,6 +698,8 @@ enum CaptureClassifier {
         if eventAnchorWords.contains(word) || timeAnchorWords.contains(word) { return .event }
         if word.contains(":"), word.split(separator: ":").count == 2,
            Int(word.split(separator: ":")[0]) != nil { return .event }
+        // „1330“ aus der Spracherkennung zählt als Termin-Anker (nicht nur in classify).
+        if isCompactClock(word) { return .event }
         // In einer Erzählung zählen Infinitive nicht als neue Aufgabe
         // („gestern … einkaufen …“ bleibt Notiz).
         if pastContext { return nil }
@@ -726,6 +744,24 @@ enum CaptureClassifier {
             // „mit Saskia … Freitag“ / „Termin…“ selbst, wenn links genug Text bleibt.
             if softEventStarters.contains(lower[anchor]) || eventAnchorWords.contains(lower[anchor]),
                anchor >= 2 {
+                return anchor
+            }
+        }
+
+        // Termin → Aufgabe: Chores nicht an den Termin-Titel kleben.
+        if previousKind == .event && nextKind == .todo {
+            index = floor + 1
+            while index < anchor {
+                let word = lower[index]
+                if ["ich", "und", "außerdem", "ausserdem", "danach", "übrigens", "uebrigens"]
+                    .contains(word), index >= 2 {
+                    return index
+                }
+                index += 1
+            }
+            // Infinitiv/Imperativ nach Kalender-Segment, ohne Pflicht-Cue davor.
+            if (todoInfinitives.contains(lower[anchor]) || todoImperatives.contains(lower[anchor])),
+               anchor >= 3 {
                 return anchor
             }
         }
@@ -800,6 +836,11 @@ enum CaptureClassifier {
                                   from: previous.kind, to: anchor.kind),
                cut > (cuts.last ?? 0) + 1, cut < words.count {
                 cuts.append(cut)
+            } else if anchor.kind == .todo, previous.kind == .todo,
+                      let und = undTodoCut(between: previous.index, and: anchor.index, in: lower),
+                      und > (cuts.last ?? 0) + 1, und < words.count {
+                // Mehrere To-Dos: „… aufräumen | Und neue Rosen noch kaufen“
+                cuts.append(und)
             }
             previous = anchor
         }
@@ -845,7 +886,40 @@ enum CaptureClassifier {
         for cue in segmentCues where index + cue.count <= lower.count {
             if Array(lower[index..<(index + cue.count)]) == cue { return true }
         }
+        // „Und … noch … INFINITIV“ / „Und … kaufen“ — neue Pflicht, kein Listen-„und“.
+        if looksLikeUndObligation(in: lower, at: index) { return true }
         return false
+    }
+
+    /// „Und neue Rosen noch kaufen“ — Abstand erlaubt; „Bananen und Milch“ nicht.
+    private static func looksLikeUndObligation(in lower: [String], at index: Int) -> Bool {
+        guard index >= 2, index < lower.count, lower[index] == "und" else { return false }
+        // „und dann“ / „und noch“ sind eigene Cues — hier nicht doppelt.
+        if index + 1 < lower.count {
+            let next = lower[index + 1]
+            if next == "dann" || next == "noch" { return false }
+        }
+        let end = min(index + 7, lower.count)
+        let window = Array(lower[(index + 1)..<end])
+        guard window.contains(where: { todoInfinitives.contains($0) }) else { return false }
+        // Mit „noch“ klar; ohne „noch“ nur wenn Infinitiv nahe am Ende der Phrase.
+        if window.contains("noch") { return true }
+        if let lastInf = window.lastIndex(where: { todoInfinitives.contains($0) }),
+           lastInf <= 4 {
+            return true
+        }
+        return false
+    }
+
+    /// Schnitt bei „und“ zwischen zwei To-Do-Ankern.
+    private static func undTodoCut(between floor: Int, and anchor: Int, in lower: [String]) -> Int? {
+        guard floor + 1 < anchor else { return nil }
+        for i in (floor + 1)..<anchor where lower[i] == "und" && i >= 2 {
+            // Zwischen zwei Infinitiv-Ankern ist „und“ eine neue Pflicht
+            // („aufräumen | Und Rosen kaufen“), kein Einkaufs-Listen-„und“.
+            return i
+        }
+        return nil
     }
 
     /// Streicht eine einleitende Wendung, damit im Titel nicht
