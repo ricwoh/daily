@@ -426,6 +426,8 @@ struct QuickCaptureSheet: View {
     @State private var refiningIDs: Set<UUID> = []
     @State private var usedSmartCapture = false
     @State private var classifyTask: Task<Void, Never>?
+    /// Debounced Apple-Intelligence BoxRouter (open/extend/split).
+    @State private var routeTask: Task<Void, Never>?
     @FocusState private var textFocused: Bool
 
     /// Preview = committed + live aus dem Store.
@@ -557,6 +559,7 @@ struct QuickCaptureSheet: View {
         .onDisappear {
             speech.stop()
             classifyTask?.cancel()
+            routeTask?.cancel()
             for (_, task) in smartTasks { task.cancel() }
             smartTasks.removeAll()
         }
@@ -580,17 +583,18 @@ struct QuickCaptureSheet: View {
                   systemImage: "sparkles")
                 .font(.system(size: 11.5))
         } else if !refiningIDs.isEmpty || SmartCapture.isAvailable {
-            Text("Nach Regeln geordnet · Apple Intelligence schaut gleich nochmal drüber")
+            Text("Provisorisch · Apple Intelligence routet Boxes gleich")
                 .font(.system(size: 11.5))
         } else {
-            Text("Nach Regeln geordnet")
+            Text("Nach Regeln geordnet (ohne Apple Intelligence)")
                 .font(.system(size: 11.5))
         }
     }
 
-    /// Splitter (Inhalt) → Commit-Store → Refiner async. Kein Silence-Commit.
+    /// Provisorische Heuristik sofort; Apple Intelligence routet Boxes async.
     private func scheduleContentSplit(for input: String) {
         classifyTask?.cancel()
+        routeTask?.cancel()
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             // Nur bei wirklich leerem User-Text leeren — nicht bei Speech-Glitch.
@@ -602,7 +606,7 @@ struct QuickCaptureSheet: View {
             return
         }
 
-        // Regeln sofort: fertige Segmente committen, Live aktualisieren (Hot-Path).
+        // Hot-Path: fertige Segmente committen, Live aktualisieren (sofort).
         let newIDs = commitStore.ingest(trimmed)
         if suggestions.count == 1 {
             applySingleDefaults()
@@ -613,6 +617,9 @@ struct QuickCaptureSheet: View {
             }
         }
 
+        // Primärer Box-Router: AI entscheidet open/extend/split kontinuierlich.
+        scheduleAIBoxRouter(for: trimmed)
+
         // Leicht entprellt: Live-Segment optional verfeinern — blockiert Mic/UI nicht.
         classifyTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -621,6 +628,36 @@ struct QuickCaptureSheet: View {
             if let live = commitStore.live,
                !commitStore.refinedIDs.contains(live.id) {
                 scheduleSmartCapture(for: live)
+            }
+        }
+    }
+
+    /// Apple Intelligence als BoxRouter — provisional UI bleibt, Reassign ohne Wipe.
+    private func scheduleAIBoxRouter(for input: String) {
+        guard SmartCapture.isAvailable else { return }
+        routeTask?.cancel()
+        routeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if Task.isCancelled { return }
+            guard input == text else { return }
+            let existing = commitStore.displayCards
+            guard let routed = await SmartCapture.routeSession(input, existing: existing) else {
+                return
+            }
+            if Task.isCancelled { return }
+            guard input == text else { return }
+            // Nur anwenden wenn AI etwas Sinnvolles liefert (mind. so viele
+            // Absichten wie Heuristik, oder Titel/Typ-Polishing bei gleicher Zahl).
+            let before = existing
+            let changedCount = routed.count != before.count
+            let changedContent = zip(routed, before).contains { a, b in
+                a.type != b.type || a.title != b.title || a.whenLabel != b.whenLabel
+            } || routed.count != before.count
+            guard changedCount || changedContent else { return }
+            commitStore.applyAIRoute(routed)
+            usedSmartCapture = true
+            if suggestions.count == 1 {
+                applySingleDefaults()
             }
         }
     }
@@ -663,9 +700,8 @@ struct QuickCaptureSheet: View {
                     applySingleDefaults()
                 }
             }
-            // Unsichere Routes: AI darf vorsichtig retargeten — nie Sibling-Wipe.
-            if commitStore.unsureRouteIDs.contains(id)
-                || commitStore.unsureRouteIDs.isEmpty == false {
+            // Nach Segment-Refine: Merge nur bei Fortsetzung; Split macht routeSession.
+            if !commitStore.unsureRouteIDs.isEmpty {
                 await maybeApplyBoxRoutes()
             }
             smartTasks[id] = nil
@@ -687,6 +723,7 @@ struct QuickCaptureSheet: View {
         for (_, task) in smartTasks { task.cancel() }
         smartTasks.removeAll()
         classifyTask?.cancel()
+        routeTask?.cancel()
         refiningIDs.removeAll()
         speech.stop()
 
@@ -695,8 +732,7 @@ struct QuickCaptureSheet: View {
         var items = commitStore.committed
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Volltext-Split ist Quelle der Wahrheit für die Anzahl — falls der
-        // Store (Glitch/Partial) weniger Karten hat, trotzdem alle Absichten speichern.
+        // Heuristik-Split nur als Fallback wenn AI noch nicht mehr Boxes geliefert hat.
         let split = CaptureClassifier.classifyAll(trimmed)
         if split.count > items.count {
             items = split

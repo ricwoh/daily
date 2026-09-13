@@ -2,13 +2,14 @@ import SwiftUI
 
 // MARK: - Commit-Store / Context Boxes
 //
-// Splitter → BoxRouter (open/extend/retarget) → sticky Boxes → Refiner (async)
+// Hot-Path: Splitter → schwacher BoxRouter → sticky provisional Boxes
+// AI-Path:  SmartCapture.routeSession (open/extend/split) → applyAIRoute
 //
-// Jede Box = ein Draft mit stabiler ID + Rohtext. UI liest fertige Karten NUR
+// Jede Box = Draft mit stabiler ID + Rohtext. UI liest fertige Karten NUR
 // hier — nie aus SFSpeech `bestTranscription` (ephemer nach Pause).
 //
 // Pause/Silence committet NICHTS und löscht NICHTS.
-// AI darf Typ/Titel async nachziehen; Geschwister-Boxes nie kollabieren.
+// AI darf Typ/Titel/Anzahl async nachziehen; sticky IDs, kein Wipe-Flicker.
 
 @MainActor
 final class CaptureCommitStore: ObservableObject {
@@ -128,6 +129,24 @@ final class CaptureCommitStore: ObservableObject {
         refinedIDs.insert(target.id)
         unsureRouteIDs.remove(sourceID)
         unsureRouteIDs.remove(targetID)
+    }
+
+    /// Primärer AI-BoxRouter: Session neu zuordnen (open/extend/split).
+    /// Sticky IDs aus `routed` (bereits aligned). Ersetzt provisional Cards
+    /// ohne Wipe-Flicker — gleiche IDs bleiben, neue Absichten kommen dazu.
+    func applyAIRoute(_ routed: [CaptureSuggestion]) {
+        guard !routed.isEmpty else { return }
+
+        let previousIDs = Set(displayCards.map(\.id))
+        committed = routed
+        live = nil
+        newlyCommittedIDs = routed.map(\.id).filter { !previousIDs.contains($0) }
+        for box in routed {
+            refinedIDs.insert(box.id)
+            unsureRouteIDs.remove(box.id)
+        }
+        // IDs die AI weggelassen hat (Inhalt umverteilt) — kein Sticky-Zwang.
+        unsureRouteIDs = unsureRouteIDs.intersection(Set(routed.map(\.id)))
     }
 
     // MARK: Private — Box-Reconcile

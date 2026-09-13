@@ -2,17 +2,12 @@ import Foundation
 
 // MARK: - Automatische Einordnung der Schnellerfassung
 //
-// Liefert **provisorische** Typen für Context-Boxes (siehe BoxRouter).
-// Apple-/Regel-Heuristiken sind schwache Signale — keine harten Gesetze
-// wie „Uhrzeit ⇒ immer Termin“ oder „kaufen ⇒ immer To-Do“.
-// Zeiten dürfen in Notizen stehen; To-Dos dürfen „morgen Bananen kaufen“.
+// Liefert **provisorische** Typen für Context-Boxes (Hot-Path-Fallback).
+// Primärer Router: Apple Intelligence (`SmartCapture.routeSession`) —
+// open / extend / split. Regeln hier nur Last Resort wenn AI fehlt.
+// Keine harten Gesetze wie „Uhrzeit ⇒ immer Termin“.
 //
-//   "Morgen um 10 Uhr Arzt"      → Termin (Termin-Kontext + Zeit)
-//   "Kauf Milch"                 → Aufgabe
-//   "Notiz: Samstag 12 Uhr …"    → Notiz (Ankündigung schlägt Uhrzeit)
-//   "Morgen Bananen kaufen"      → Aufgabe (To-Do schlägt bloßes Datum)
-//
-// Hot-Path ohne KI. Apple Intelligence routet/poliert async über Boxes.
+// Hot-Path ohne KI-Wartezeit. AI reassigned Boxes async (sticky, kein Wipe).
 
 struct CaptureSuggestion: Identifiable {
     /// Stabil über Regel- und KI-Nachzug hinweg — Segmente nicht neu erzeugen.

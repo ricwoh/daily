@@ -1,17 +1,15 @@
 import Foundation
 
-// MARK: - Apple Intelligence als Aufwertung (optional)
+// MARK: - Apple Intelligence = primärer Context-Box-Router
 //
-// Läuft komplett auf dem Gerät: nichts geht ins Netz, kostet nichts, braucht
-// keinen Schlüssel. Verlangt aber iOS 26 und ein Apple-Intelligence-fähiges
-// Gerät (iPad Air M2 z. B. kann es, ein älteres iPad nicht).
+// On-device: nichts ins Netz, kein Schlüssel. Braucht iOS 26 + AI-fähiges Gerät.
 //
-// Deshalb ist das hier eine ZUGABE, keine Voraussetzung:
-//   - Ältere SDKs kennen das Framework nicht  -> #if canImport
-//   - Ältere Systeme haben es nicht           -> @available(iOS 26)
-//   - Fähiges Gerät, aber abgeschaltet        -> availability-Prüfung
-// In allen drei Fällen liefert SmartCapture nil und die Regeln aus
-// CaptureClassifier übernehmen wie bisher.
+// Rolle: kontinuierlich entscheiden **neue Box vs. bestehende erweitern**
+// (und Over-Merge wieder auftrennen). Hot-Path zeigt nur provisorische
+// Heuristik-Boxes; AI reassigned async ohne Wipe.
+//
+// Fallback wenn AI fehlt (#if / @available / abgeschaltet): schwache Regeln
+// in CaptureClassifier + BoxRouter — Last Resort, keine wachsenden Cue-Listen.
 
 #if canImport(FoundationModels)
 import FoundationModels
@@ -42,9 +40,8 @@ struct CapturedItems {
 
 enum SmartCapture {
 
-    // Hot-Path-Regel: Aufrufer müssen `suggestions` nur async und optional
-    // nutzen. Regeln (CaptureClassifier) antworten sofort; Speichern/Mic/UI
-    // warten nie auf dieses Modell.
+    // Hot-Path: Mic/UI/Speichern warten nie. `routeSession` / `suggestions`
+    // nur async; Heuristik-Fallback sofort sichtbar.
 
     /// `true`, wenn das Gerät das Modell wirklich benutzen kann.
     static var isAvailable: Bool {
@@ -152,7 +149,185 @@ enum SmartCapture {
         #endif
     }
 
+    /// Primärer Box-Router (Apple Intelligence): Session-Transkript → Boxes.
+    /// Entscheidet open / extend / split kontinuierlich. Sticky IDs aus
+    /// `existing` wiederverwenden. `nil` = AI unavailable / Fehler → Heuristik lassen.
+    /// Nie Mic/Save blockieren — Aufrufer nur async.
+    static func routeSession(_ transcript: String,
+                             existing: [CaptureSuggestion] = [],
+                             now: Date = Date()) async -> [CaptureSuggestion]? {
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), isAvailable else { return nil }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        do {
+            let session = LanguageModelSession()
+            let result = try await session.respond(
+                to: routeSessionPrompt(for: trimmed, existing: existing, now: now),
+                generating: CapturedItems.self
+            )
+            let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
+            guard !items.isEmpty else { return nil }
+            // Wenn AI klar mehr Absichten sieht als die Heuristik: AI gewinnt
+            // (z. B. zwei Termine in einer Mic-Session). Sonst mit Regeln mergen.
+            let rules = CaptureClassifier.classifyAll(trimmed, now: now)
+            let merged: [CaptureSuggestion]
+            if items.count >= rules.count {
+                merged = items
+            } else if rules.count > items.count {
+                merged = enrichRulesWithAI(rules: rules, ai: items, now: now)
+            } else {
+                merged = reconcile(ai: items, rules: rules, original: trimmed, now: now)
+            }
+            guard !merged.isEmpty else { return nil }
+            return alignStickyIDs(ai: merged, existing: existing, transcript: trimmed)
+        } catch {
+            print("Daily: Session-Box-Routing fehlgeschlagen – \(error)")
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// Sticky Rematch: bestehende Box-IDs behalten wenn Inhalt weiterlebt.
+    /// Extra AI-Boxes → neue IDs. Kein Sibling-Wipe nur wegen Reorder.
+    static func alignStickyIDs(ai: [CaptureSuggestion],
+                               existing: [CaptureSuggestion],
+                               transcript: String) -> [CaptureSuggestion] {
+        guard !ai.isEmpty else { return existing }
+        var used = Set<UUID>()
+        var aligned: [CaptureSuggestion] = []
+
+        for (index, item) in ai.enumerated() {
+            let raw = rawSpokenForAIItem(item, index: index, total: ai.count, transcript: transcript)
+            if let match = bestStickyMatch(for: item, raw: raw, in: existing, excluding: used) {
+                used.insert(match.id)
+                aligned.append(CaptureSuggestion(
+                    id: match.id,
+                    type: item.type,
+                    title: item.title,
+                    date: item.date ?? match.date,
+                    durationHours: item.durationHours,
+                    whenLabel: item.whenLabel,
+                    rawSpoken: raw.isEmpty ? match.rawSpoken : raw
+                ))
+            } else {
+                aligned.append(CaptureSuggestion(
+                    id: UUID(),
+                    type: item.type,
+                    title: item.title,
+                    date: item.date,
+                    durationHours: item.durationHours,
+                    whenLabel: item.whenLabel,
+                    rawSpoken: raw.isEmpty ? item.title : raw
+                ))
+            }
+        }
+        return aligned
+    }
+
+    private static func rawSpokenForAIItem(_ item: CaptureSuggestion,
+                                           index: Int,
+                                           total: Int,
+                                           transcript: String) -> String {
+        // Bei genau einer Box: gesamtes Transkript behalten.
+        if total == 1 { return transcript }
+        // Sonst Titel/when als Rohtext-Näherung — Commit-Store kann später
+        // beim nächsten Ingest nachziehen; wichtig ist die Box-Trennung.
+        let when = item.whenLabel
+        if when != "flexibel", !item.title.lowercased().contains(where: { $0.isNumber }) {
+            return "\(item.title) \(when)"
+        }
+        return item.title
+    }
+
+    private static func bestStickyMatch(for item: CaptureSuggestion,
+                                        raw: String,
+                                        in existing: [CaptureSuggestion],
+                                        excluding used: Set<UUID>) -> CaptureSuggestion? {
+        let candidates = existing.filter { !used.contains($0.id) }
+        guard !candidates.isEmpty else { return nil }
+
+        func score(_ box: CaptureSuggestion) -> Double {
+            let a = tokenSet(raw + " " + item.title)
+            let b = tokenSet(box.rawSpoken + " " + box.title)
+            guard !a.isEmpty, !b.isEmpty else { return 0 }
+            return Double(a.intersection(b).count) / Double(a.union(b).count)
+        }
+
+        let ranked = candidates.map { ($0, score($0)) }.sorted { $0.1 > $1.1 }
+        guard let best = ranked.first else { return nil }
+        // Schwache Überlappung nur akzeptieren wenn gleiche Position/einzige Box.
+        if best.1 >= 0.2 { return best.0 }
+        if candidates.count == 1, existing.count == 1 { return candidates[0] }
+        return nil
+    }
+
+    private static func tokenSet(_ text: String) -> Set<String> {
+        Set(text.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+            .filter { $0.count >= 3 })
+    }
+
     // MARK: Prompt
+
+    /// Context-Box-Router: open / extend / split für das gesamte Session-Transkript.
+    private static func routeSessionPrompt(for text: String,
+                                           existing: [CaptureSuggestion],
+                                           now: Date) -> String {
+        let catalog: String
+        if existing.isEmpty {
+            catalog = "(noch keine Boxes — entscheide die erste Aufteilung)"
+        } else {
+            catalog = existing.enumerated().map { idx, box in
+                let kind: String
+                switch box.type {
+                case .todo: kind = "aufgabe"
+                case .event: kind = "termin"
+                case .note: kind = "notiz"
+                }
+                return "[\(idx)] kind=\(kind) text=\(box.rawSpoken)"
+            }.joined(separator: "\n")
+        }
+
+        return """
+        Du bist der Context-Box-Router für einen Tagesplaner (Apple Intelligence on-device).
+        Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
+
+        Aufgabe: Zerlege das wachsende Transkript in Boxes (Drafts). Jede Box =
+        später ein Termin, eine Aufgabe oder eine Notiz.
+        Entscheide kontinuierlich: bestehende Absicht erweitern vs. neue Box öffnen.
+        Bei klarem Themenwechsel → neue Box. Bei Rückbezug („noch was zum Termin…“)
+        → zur passenden früheren Absicht dazulegen.
+
+        Wichtig (Kalender):
+        - Zwei Termine mit unterschiedlicher Person und/oder anderem Tag/Uhrzeit
+          = ZWEI Boxes, auch wenn beide kind=termin und mit „und“ verbunden.
+          Beispiel: „13:00 morgen mit Saskia … und am Freitag mit Tobi um 16:00“
+          → termin Saskia (morgen 13:00) + termin Tobi (Freitag ~16:00).
+        - „16:00 Uhr 16:40 Uhr“ hintereinander ohne neue Person = Stottern/Korrektur,
+          EIN Termin (spätere oder erste Zeit), keine dritte Box erfinden.
+        - Nie zwei Kalender-Absichten in einen Draft kollabieren.
+        - Bias: lieber eine Box zu viel als Over-Merge.
+
+        Weitere Regeln:
+        - Uhrzeit allein ≠ Termin; „Notiz Samstag 12 Uhr“ bleibt notiz.
+        - Einkauf/Imperativ → aufgabe. Vergangenheit → notiz.
+        - kind: aufgabe | termin | notiz — pro Absicht genau eines.
+        - title: worum es geht inkl. Name/Ort; ohne „äh“, „und dann“.
+        - when: Zeit wörtlich inkl. Uhrzeit, sonst leer. Nicht selbst datieren.
+        - durationMinutes: Termin default 60, sonst 0.
+
+        Bestehende Boxes (nur Kontext — Inhalt neu zuordnen wenn nötig):
+        \(catalog)
+
+        Transkript:
+        \(text)
+        """
+    }
 
     private static func prompt(for text: String, now: Date) -> String {
         """
@@ -189,6 +364,9 @@ enum SmartCapture {
           „Notiz: Samstag 12 Uhr …“ bleibt notiz. „Morgen Bananen kaufen“ bleibt aufgabe.
         - Context-Boxes: bei Themenwechsel eher trennen; bei „noch was zum Termin…“
           zur früheren Absicht dazulegen, nicht immer die neueste.
+        - Zwei Termine (andere Person und/oder anderer Tag/Zeit), auch nach „und“:
+          immer zwei Einträge — nie zu einem Kalender-Draft kollabieren.
+          „16:00 16:40“ ohne neue Person = Korrektur, ein Termin.
         - Imperativ/Einkauf → aufgabe; „mit [Name] … am [Wochentag]“ → termin;
           Vergangenheit („Gestern war ich…“) → notiz.
 
@@ -199,6 +377,12 @@ enum SmartCapture {
         termin "Bouldern mit Jacek", when "Freitag 17:45", 60 Minuten;
         aufgabe "Eiscreme kaufen, Vanille", when leer;
         termin "Fußball schauen", when "morgen", 60 Minuten.
+
+        Beispiel zwei Termine:
+        Eingabe: "13:00 Uhr morgen mit Saskia Dienst und am Freitag mit Tobi um 16:00 Uhr 16:40 Uhr"
+        Ergebnis: zwei Einträge —
+        termin "Dienst mit Saskia", when "morgen 13:00", 60;
+        termin "mit Tobi", when "Freitag 16:00" (oder 16:40), 60.
 
         Beispiel Uhrzeit behalten:
         Eingabe: "Arzttermin morgen um 10 Uhr"
@@ -231,8 +415,8 @@ enum SmartCapture {
         """
     }
 
-    /// Async Box-Routing wenn Hot-Path unsicher war. Nie Mic/Save blockieren.
-    /// Liefert höchstens Retarget-Vorschläge; Aufrufer merged vorsichtig ohne Wipe.
+    /// Async Merge-Vorschläge wenn Fortsetzung erkannt. Nie Mic/Save blockieren.
+    /// Split/Open erledigt `routeSession` — hier nur vorsichtiges Zusammenlegen.
     static func suggestBoxRoutes(boxes: [CaptureSuggestion],
                                  now: Date = Date()) async -> [(from: UUID, into: UUID)]? {
         #if canImport(FoundationModels)
@@ -255,10 +439,11 @@ enum SmartCapture {
             Du prüfst Context-Boxes einer Spracherfassung.
             Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
 
-            Jede Box ist ein Draft (Termin, Aufgabe oder Notiz).
             Schlage NUR vor, zwei Boxes zu mergen, wenn der spätere Text klar
             zum früheren Thema zurückkehrt (z. B. „noch was zum Termin…“).
             Bei Themenwechsel NICHT mergen — Bias: lieber getrennt lassen.
+            Zwei Termine mit verschiedener Person oder verschiedenem Tag/Zeit
+            NIEMALS mergen.
             Geschwister nicht kollabieren, die verschiedene Absichten sind.
 
             Antwort als CapturedItems mit genau 0 oder 1 Item:

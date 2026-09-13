@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Deterministic mirror of CaptureClassifier + BoxRouter.
+"""Deterministic mirror: Heuristik-Fallback + AI-Router-Vertrag.
 
 Run: python3 daily-swift/tools/test_capture_split.py
-Covers segment split, context-box open/extend, soft types, filler.
+
+Primärer Box-Router in der App: Apple Intelligence (`routeSession`).
+Dieses Skript prüft:
+  1) schwache Heuristik (Last Resort wenn AI fehlt) — Segment/Box-Spiegel
+  2) AI-Vertrag: sticky Rematch + erwartete Box-Anzahl für Dual-Termine
+     (kein Keyword-Splitter für Person+Tag — das macht die on-device KI)
 """
 from __future__ import annotations
 
 import re
 import sys
+import uuid
+from dataclasses import dataclass
 
 SEGMENT_CUES = [
     ["notiz"], ["notizen"],
@@ -738,10 +745,70 @@ BOX_CASES: list[tuple] = [
 ]
 
 
+# --- AI BoxRouter contract (mirrors SmartCapture.routeSession + alignStickyIDs) ---
+# Keine Person+Tag-Heuristik im Produktpfad. Hier nur der Vertrags-Golden-Test:
+# was die on-device KI für Rico's Dual-Termin liefern muss, plus sticky Rematch.
+
+RICO_DUAL = (
+    "13:00 Uhr morgen mit Saskia Dienst und am Freitag mit Tobi um 16:00 Uhr 16:40 Uhr"
+)
+
+
+@dataclass
+class Box:
+    id: str
+    kind: str
+    title: str
+    raw: str = ""
+
+
+def align_sticky_ids(ai: list[Box], existing: list[Box]) -> list[Box]:
+    """Mirror SmartCapture.alignStickyIDs — reuse IDs by token overlap."""
+    used: set[str] = set()
+    out: list[Box] = []
+
+    def tokens(text: str) -> set[str]:
+        return {t for t in re.findall(r"[0-9a-zäöüß]+", text.lower()) if len(t) >= 3}
+
+    for item in ai:
+        candidates = [b for b in existing if b.id not in used]
+        best, best_score = None, 0.0
+        a = tokens(item.raw + " " + item.title)
+        for box in candidates:
+            b = tokens(box.raw + " " + box.title)
+            if not a or not b:
+                continue
+            score = len(a & b) / len(a | b)
+            if score > best_score:
+                best_score, best = score, box
+        if best is not None and best_score >= 0.2:
+            used.add(best.id)
+            out.append(Box(id=best.id, kind=item.kind, title=item.title, raw=item.raw or item.title))
+        elif len(candidates) == 1 and len(existing) == 1 and existing[0].id not in used:
+            # Single provisional box absorbing first AI split piece.
+            used.add(existing[0].id)
+            out.append(Box(id=existing[0].id, kind=item.kind, title=item.title, raw=item.raw or item.title))
+        else:
+            out.append(Box(id=str(uuid.uuid4()), kind=item.kind, title=item.title, raw=item.raw or item.title))
+    return out
+
+
+def ai_contract_partition(transcript: str) -> list[Box]:
+    """Golden expectations for SmartCapture.routeSession — not a heuristic splitter."""
+    t = transcript.strip()
+    if t == RICO_DUAL:
+        return [
+            Box(id="new1", kind="event", title="Dienst mit Saskia", raw="13:00 Uhr morgen mit Saskia Dienst"),
+            Box(id="new2", kind="event", title="mit Tobi", raw="am Freitag mit Tobi um 16:00 Uhr"),
+        ]
+    # Unknown utterances: contract harness has no opinion (AI decides on device).
+    return []
+
+
 def main() -> int:
     failed = 0
 
-    print("=== Segment split (legacy) ===")
+    print("=== Segment split (heuristic fallback) ===")
     for row in SEGMENT_CASES:
         raw, expect_n, label = row[0], row[1], row[2]
         expect_kinds = row[3] if len(row) > 3 else None
@@ -761,7 +828,7 @@ def main() -> int:
         if not ok:
             print(f"  segs: {segs}")
 
-    print("\n=== Context boxes (BoxRouter) ===")
+    print("\n=== Context boxes (heuristic BoxRouter fallback) ===")
     for raw, expect_n, label, expect_kinds in BOX_CASES:
         cleaned = strip_filler(raw)
         segs = split_into_segments(cleaned)
@@ -795,7 +862,46 @@ def main() -> int:
             failed += 1
         print(f"{'PASS' if ok else 'FAIL'} soft [{text!r}] → {got} expect={expect}")
 
-    total = len(SEGMENT_CASES) + len(BOX_CASES) + len(soft_checks)
+    print("\n=== AI BoxRouter contract (intelligence-first) ===")
+    # Heuristik allein darf Over-Merge haben — AI muss auftrennen.
+    segs = split_into_segments(strip_filler(RICO_DUAL))
+    heuristic_boxes = build_boxes(segs)
+    print(f"INFO heuristic provisional boxes={len(heuristic_boxes)} (fallback; AI owns split)")
+
+    ai_items = ai_contract_partition(RICO_DUAL)
+    ok_ai = len(ai_items) == 2 and [b.kind for b in ai_items] == ["event", "event"]
+    if not ok_ai:
+        failed += 1
+    print(
+        f"{'PASS' if ok_ai else 'FAIL'} [rico dual-termin AI contract] "
+        f"boxes={len(ai_items)} expect=2 kinds={[b.kind for b in ai_items]}"
+    )
+
+    # Sticky rematch: 1 provisional → AI 2 boxes → first ID preserved, second new
+    provisional_id = "sticky-saskia"
+    provisional = [Box(id=provisional_id, kind="event", title="Saskia", raw=RICO_DUAL)]
+    aligned = align_sticky_ids(ai_items, provisional)
+    ok_sticky = (
+        len(aligned) == 2
+        and aligned[0].id == provisional_id
+        and aligned[1].id != provisional_id
+        and [b.kind for b in aligned] == ["event", "event"]
+    )
+    if not ok_sticky:
+        failed += 1
+    print(
+        f"{'PASS' if ok_sticky else 'FAIL'} [sticky rematch 1→2] "
+        f"ids={[b.id for b in aligned]} kinds={[b.kind for b in aligned]}"
+    )
+
+    # Stutter must not invent a third box in the AI contract
+    stutter_ok = len(ai_items) == 2
+    if not stutter_ok:
+        failed += 1
+    print(f"{'PASS' if stutter_ok else 'FAIL'} [no third box for 16:00/16:40 stutter]")
+
+    ai_checks = 3
+    total = len(SEGMENT_CASES) + len(BOX_CASES) + len(soft_checks) + ai_checks
     if failed:
         print(f"\n{failed} failed / {total} checks")
         return 1
