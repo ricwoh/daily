@@ -2,17 +2,17 @@ import Foundation
 
 // MARK: - Automatische Einordnung der Schnellerfassung
 //
-// Entscheidet aus dem gesprochenen oder getippten Text, ob daraus ein Termin,
-// eine Aufgabe oder eine Notiz werden soll — und liest bei Terminen gleich
-// Tag und Uhrzeit mit heraus.
+// Liefert **provisorische** Typen für Context-Boxes (siehe BoxRouter).
+// Apple-/Regel-Heuristiken sind schwache Signale — keine harten Gesetze
+// wie „Uhrzeit ⇒ immer Termin“ oder „kaufen ⇒ immer To-Do“.
+// Zeiten dürfen in Notizen stehen; To-Dos dürfen „morgen Bananen kaufen“.
 //
-//   "Morgen um 10 Uhr Arzt"      → Termin, morgen 10:00
+//   "Morgen um 10 Uhr Arzt"      → Termin (Termin-Kontext + Zeit)
 //   "Kauf Milch"                 → Aufgabe
-//   "Interessante Idee: ..."     → Notiz
+//   "Notiz: Samstag 12 Uhr …"    → Notiz (Ankündigung schlägt Uhrzeit)
+//   "Morgen Bananen kaufen"      → Aufgabe (To-Do schlägt bloßes Datum)
 //
-// Bewusst ohne KI: feste Regeln, laufen sofort und ohne Internet. Falls das
-// später ein Sprachmodell übernehmen soll, ist classify() die einzige Stelle,
-// die getauscht werden muss.
+// Hot-Path ohne KI. Apple Intelligence routet/poliert async über Boxes.
 
 struct CaptureSuggestion: Identifiable {
     /// Stabil über Regel- und KI-Nachzug hinweg — Segmente nicht neu erzeugen.
@@ -144,60 +144,63 @@ enum CaptureClassifier {
         let meeting = looksLikeMeeting(text: text, words: words)
         let appointment = looksLikeAppointment(words: words)
 
-        // Eine ausdrückliche Notiz-Ankündigung schlägt alles andere — auch eine
-        // Uhrzeit, denn "Notiz: Zug fährt um 10" ist keine Verabredung.
+        let time = timeOfDay(words: words)
+        let strongTodo = looksLikeStrongTodo(text: text, words: words)
+        let todoish = looksLikeTodo(text: text, words: words, original: raw)
+        let eventish = appointment || meeting
+            || words.contains(where: { eventAnchorWords.contains($0) })
+
+        // 1) Explizite Notiz-Ankündigung schlägt Uhrzeit/Tag
+        //    („Notiz: Samstag 12 Uhr …“ bleibt Notiz).
         if let noteHit = firstIndexOfPhrase(notePhrases, in: text, words: words), noteHit <= 2 {
             return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
                                      whenLabel: whenLabel(for: day), rawSpoken: spoken)
         }
 
-        // Vergangenheits-Erzählung („Gestern war ich…“) → Notiz, auch wenn
-        // Infinitive wie „einkaufen“ vorkommen.
-        if looksLikePastNarrative(words: words),
-           !looksLikeStrongTodo(text: text, words: words) {
+        // 2) Vergangenheits-Erzählung → Notiz (Infinitive in der Story zählen nicht).
+        if looksLikePastNarrative(words: words), !strongTodo {
             return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
                                      whenLabel: "flexibel", rawSpoken: spoken)
         }
 
-        // Eine echte Uhrzeit ist das stärkste Zeichen für einen Termin.
-        if let time = timeOfDay(words: words) {
+        // 3) Klarer Termin-Kontext (Person+Tag, Treffen, „Termin…“) — schwaches
+        //    aber brauchbares Signal; Uhrzeit allein reicht hier nicht.
+        if eventish, !strongTodo || appointment || meeting {
+            let hour = time?.hour ?? dayPartHour(words: words) ?? 9
+            let minute = time?.minute ?? 0
+            let date: Date?
+            if day != nil || time != nil {
+                date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: minute,
+                                   now: now, calendar: calendar)
+            } else {
+                date = nil
+            }
+            // Ohne Tag/Zeit und ohne Anker-Wort → nicht erzwingen.
+            if date != nil || words.contains(where: { eventAnchorWords.contains($0) }) {
+                return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
+                                         whenLabel: whenLabel(for: day ?? (time != nil ? 0 : nil)),
+                                         rawSpoken: spoken)
+            }
+        }
+
+        // 4) To-Do schlägt bloße Zeit/Datum-Erwähnung
+        //    („morgen Bananen kaufen“, „in einer Woche Hose besorgen“).
+        if todoish {
+            return CaptureSuggestion(type: .todo, title: title, date: nil, durationHours: duration,
+                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
+        }
+
+        // 5) Uhrzeit ohne Notiz/To-Do/Termin-Cue — schwaches Event-Signal
+        //    (provisorisch; AI darf umstufen). Nicht hart „Zeit ⇒ Termin“.
+        if let time, !todoish {
             let date = resolveDate(raw: raw, dayOffset: day, hour: time.hour,
                                    minute: time.minute, now: now, calendar: calendar)
             return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
                                      whenLabel: whenLabel(for: day ?? 0), rawSpoken: spoken)
         }
 
-        // Person + Tag („mit Saskia … am Freitag“) schlägt Aktivitäts-Infinitive
-        // wie „gehen“ — sonst landet der Termin als To-Do.
-        if (appointment || meeting), let day {
-            let hour = dayPartHour(words: words) ?? 9
-            let date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: 0,
-                                   now: now, calendar: calendar)
-            return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
-                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
-        }
-
-        // Explizites „Termin/Treffen…“ ohne Einkaufs-Imperativ.
-        if words.contains(where: { eventAnchorWords.contains($0) }),
-           !looksLikeStrongTodo(text: text, words: words) {
-            let hour = dayPartHour(words: words) ?? 9
-            let date = day.map {
-                resolveDate(raw: raw, dayOffset: $0, hour: hour, minute: 0,
-                            now: now, calendar: calendar)
-            }
-            return CaptureSuggestion(type: .event, title: title, date: date, durationHours: duration,
-                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
-        }
-
-        // Ohne Uhrzeit gewinnt die Aufgabe: "Morgen früh Milch kaufen" ist
-        // eine Aufgabe für morgen, keine Verabredung.
-        if looksLikeTodo(text: text, words: words, original: raw) {
-            return CaptureSuggestion(type: .todo, title: title, date: nil, durationHours: duration,
-                                     whenLabel: whenLabel(for: day), rawSpoken: spoken)
-        }
-
-        // Nur ein Tag genannt, kein Verb: "Montag Zahnarzt" → Termin.
-        if let day {
+        // 6) Nur Tag, kein Verb: "Montag Zahnarzt" → Termin.
+        if let day, !todoish {
             let hour = dayPartHour(words: words) ?? 9
             let date = resolveDate(raw: raw, dayOffset: day, hour: hour, minute: 0,
                                    now: now, calendar: calendar)
@@ -207,6 +210,13 @@ enum CaptureClassifier {
 
         return CaptureSuggestion(type: .note, title: title, date: nil, durationHours: duration,
                                  whenLabel: "flexibel", rawSpoken: spoken)
+    }
+
+    /// Nur der provisorische Typ — für BoxRouter-Relatedness (Hot-Path).
+    static func provisionalType(for raw: String,
+                                now: Date = Date(),
+                                calendar: Calendar = .current) -> CaptureType {
+        classify(raw, now: now, calendar: calendar).type
     }
 
     /// "mit Anna im Park", "Treffen mit…" — Termin-Kontext (ohne Silence/Timer).
@@ -883,12 +893,31 @@ enum CaptureClassifier {
     }
 
     private static func matchesCue(_ lower: [String], at index: Int) -> Bool {
+        // „Noch was zum Termin…“ ist Fortsetzung, kein neuer Termin-Cue.
+        if isContinuationTerminCue(lower, at: index) { return false }
+
         for cue in segmentCues where index + cue.count <= lower.count {
             if Array(lower[index..<(index + cue.count)]) == cue { return true }
         }
         // „Und … noch … INFINITIV“ / „Und … kaufen“ — neue Pflicht, kein Listen-„und“.
         if looksLikeUndObligation(in: lower, at: index) { return true }
         return false
+    }
+
+    /// „noch was zum Termin mit …“ — nicht an „termin mit“ schneiden.
+    private static func isContinuationTerminCue(_ lower: [String], at index: Int) -> Bool {
+        guard index < lower.count, lower[index] == "termin" else { return false }
+        // Fenster davor: noch was zum/zur/zu
+        let start = max(0, index - 4)
+        let before = Array(lower[start..<index])
+        let joined = before.joined(separator: " ")
+        return joined.contains("noch was zum")
+            || joined.contains("noch was zur")
+            || joined.contains("noch was zu")
+            || joined.hasSuffix("zum")
+            || joined.hasSuffix("zur")
+            || before.suffix(2) == ["noch", "zum"]
+            || before.suffix(2) == ["noch", "zur"]
     }
 
     /// „Und neue Rosen noch kaufen“ — Abstand erlaubt; „Bananen und Milch“ nicht.
@@ -948,44 +977,40 @@ enum CaptureClassifier {
         return String(first).uppercased() + text.dropFirst()
     }
 
-    /// Wachsendes Transkript → abgeschlossene Prefixe + optionales Live-Ende.
-    /// Abschluss nur inhaltlich (Satzzeichen / Cues / Typwechsel), nie Silence.
-    /// Das letzte Segment gilt als live, solange noch nichts danach folgt.
-    static func partitionGrowing(_ raw: String) -> (complete: [String], live: String?) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return ([], nil) }
-        let segments = splitIntoSegments(trimmed)
-        guard let last = segments.last else { return ([], nil) }
-        if segments.count == 1 { return ([], last) }
-        return (Array(segments.dropLast()), last)
-    }
-
-    /// Der übliche Weg von außen: Aufnahme rein, fertige Einträge raus.
-    /// Für Live-Segmente lieber `classify` — ein Segment = ein Eintrag.
+    /// Der übliche Weg von außen: Aufnahme → Context-Boxes (open/extend/retarget).
+    /// Für Live-Segmente lieber `classifySegment` — eine Box = ein Eintrag.
     static func classifyAll(_ raw: String,
                             now: Date = Date(),
                             calendar: Calendar = .current) -> [CaptureSuggestion] {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return [] }
-        let items = splitIntoSegments(trimmed).map { segment -> CaptureSuggestion in
-            var item = classify(segment, now: now, calendar: calendar)
-            // rawSpoken bleibt der Segment-Text, nicht der Gesamtrohstring.
-            if item.rawSpoken.isEmpty { item.rawSpoken = segment }
-            return item
-        }
-        return exclusivePerSegment(items)
+        let cleaned = BoxRouter.stripFiller(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !cleaned.isEmpty else { return [] }
+        let segments = splitIntoSegments(cleaned)
+        let boxes = BoxRouter.buildBoxes(from: segments, now: now, calendar: calendar)
+        return exclusivePerSegment(boxes)
     }
 
     /// Ein gesprochenes Segment → genau ein Draft (kein Split, kein Listen-Wipe).
     static func classifySegment(_ raw: String,
                                 now: Date = Date(),
                                 calendar: Calendar = .current) -> CaptureSuggestion? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = BoxRouter.stripFiller(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return nil }
         var item = classify(trimmed, now: now, calendar: calendar)
         item.rawSpoken = trimmed
         // Einzelnes Segment: To-Do schlägt Notiz (nie beide).
         return exclusivePerSegment([item]).first
+    }
+
+    /// Wachsendes Transkript → abgeschlossene Prefixe + Live-Ende.
+    /// Abschluss nur inhaltlich (Satzzeichen / Cues / Typwechsel), nie Silence.
+    /// Filler wird vorher gestrichen; Box-Routing passiert im Commit-Store.
+    static func partitionGrowing(_ raw: String) -> (complete: [String], live: String?) {
+        let cleaned = BoxRouter.stripFiller(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !cleaned.isEmpty else { return ([], nil) }
+        let segments = splitIntoSegments(cleaned)
+        guard let last = segments.last else { return ([], nil) }
+        if segments.count == 1 { return ([], last) }
+        return (Array(segments.dropLast()), last)
     }
 
     /// Pro Absicht genau ein Typ: wenn Text schon To-Do ist, keine Notiz dazu.

@@ -656,13 +656,30 @@ struct QuickCaptureSheet: View {
                 return
             }
             refiningIDs.remove(id)
-            guard let smarter else { return }
-            commitStore.applyRefinement(smarter)
-            usedSmartCapture = true
-            if suggestions.count == 1 {
-                applySingleDefaults()
+            if let smarter {
+                commitStore.applyRefinement(smarter)
+                usedSmartCapture = true
+                if suggestions.count == 1 {
+                    applySingleDefaults()
+                }
+            }
+            // Unsichere Routes: AI darf vorsichtig retargeten — nie Sibling-Wipe.
+            if commitStore.unsureRouteIDs.contains(id)
+                || commitStore.unsureRouteIDs.isEmpty == false {
+                await maybeApplyBoxRoutes()
             }
             smartTasks[id] = nil
+        }
+    }
+
+    /// Async Box-Routing (Apple Intelligence) — blockiert Mic/Save nie.
+    private func maybeApplyBoxRoutes() async {
+        let cards = commitStore.displayCards
+        guard cards.count >= 2 else { return }
+        guard let merges = await SmartCapture.suggestBoxRoutes(boxes: cards) else { return }
+        for pair in merges {
+            commitStore.applyRetarget(from: pair.from, into: pair.into)
+            usedSmartCapture = true
         }
     }
 

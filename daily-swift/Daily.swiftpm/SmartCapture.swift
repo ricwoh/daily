@@ -121,6 +121,7 @@ enum SmartCapture {
                                       whenLabel: first.whenLabel,
                                       rawSpoken: draft.rawSpoken.isEmpty ? trimmed : draft.rawSpoken)
             // Uhrzeiten aus Regel-Draft nachziehen, falls KI sie stripped.
+            // Notiz mit Uhrzeit bleibt Notiz (kein hartes „Zeit ⇒ Termin“).
             if first.date == nil, let draftDate = draft.date {
                 first.date = draftDate
                 first.whenLabel = draft.whenLabel
@@ -130,8 +131,9 @@ enum SmartCapture {
                first.date == nil,
                let restored = CaptureClassifier.date(from: trimmed, now: now) {
                 first.date = restored
-                if first.type == .note { first.type = .event }
                 first.whenLabel = whenLabel(for: first.date, now: now)
+                // Nur hochstufen wenn Draft schon Termin war — nicht bei Notiz.
+                if first.type == .note, draft.type == .event { first.type = .event }
             }
             // Typ-Schutz: Regel-Termin/Notiz nicht durch KI zu einem To-Do kollabieren,
             // wenn der Segment-Rohtext klar Termin/Erzählung ist.
@@ -183,8 +185,12 @@ enum SmartCapture {
         - Enthält der Text nur eine Absicht, gib genau einen Eintrag zurück.
         - "check" allein ohne Checkbox-/Aufgaben-Kontext ist keine Aufgabe.
         - Wird etwas zur Aufgabe, lege KEINE zusätzliche Notiz dafür an.
+        - KEINE harten Regeln: Uhrzeit allein ≠ Termin; „kaufen“ allein ≠ immer Aufgabe.
+          „Notiz: Samstag 12 Uhr …“ bleibt notiz. „Morgen Bananen kaufen“ bleibt aufgabe.
+        - Context-Boxes: bei Themenwechsel eher trennen; bei „noch was zum Termin…“
+          zur früheren Absicht dazulegen, nicht immer die neueste.
         - Imperativ/Einkauf → aufgabe; „mit [Name] … am [Wochentag]“ → termin;
-          Vergangenheit („Gestern war ich…“) → notiz. Nicht alles zu einer Aufgabe.
+          Vergangenheit („Gestern war ich…“) → notiz.
 
         Beispiel:
         Eingabe: "Am Freitag bin ich mit Jacek um 17:45 bouldern ich muss noch
@@ -205,21 +211,84 @@ enum SmartCapture {
     /// Ein Segment = eine Absicht. Nie die ganze Mic-Session neu zerlegen.
     private static func segmentPrompt(for text: String, now: Date) -> String {
         """
-        Du verfeinerst EINEN bereits getrennten Eintrag für einen Tagesplaner.
+        Du verfeinerst EINEN bereits getrennten Eintrag (Context-Box) für einen Tagesplaner.
         Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
 
         Gib genau einen Eintrag zurück (items-Länge 1). Nicht weiter aufteilen.
-        Andere Drafts der Session existieren separat — nicht mit diesem Text mergen.
+        Andere Boxes der Session existieren separat — nicht mit diesem Text mergen.
         - kind: "aufgabe" | "termin" | "notiz"
-          • mit Person + Wochentag/Tag/Uhrzeit → termin
-          • Vergangenheit / Erzählung → notiz
+          • mit Person + Wochentag/Tag/Uhrzeit + Treffen-Kontext → termin
+          • Vergangenheit / Erzählung / explizite Notiz-Ankündigung → notiz
+            (auch wenn eine Uhrzeit vorkommt, z. B. „Notiz Samstag 12 Uhr“)
           • Einkauf / Imperativ / Infinitiv-Erledigung → aufgabe
-        - title: kurz, ohne Einleitungen („ich muss“, „und dann“)
+            (auch mit „morgen“ / „in einer Woche“)
+          • Uhrzeit allein ist KEIN Grund für termin
+        - title: kurz, ohne Einleitungen („ich muss“, „und dann“, „äh“)
         - when: Zeitangabe wörtlich inkl. Uhrzeit, sonst leer
         - durationMinutes: Termin 60 default, sonst 0
 
         Text: \(text)
         """
+    }
+
+    /// Async Box-Routing wenn Hot-Path unsicher war. Nie Mic/Save blockieren.
+    /// Liefert höchstens Retarget-Vorschläge; Aufrufer merged vorsichtig ohne Wipe.
+    static func suggestBoxRoutes(boxes: [CaptureSuggestion],
+                                 now: Date = Date()) async -> [(from: UUID, into: UUID)]? {
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), isAvailable else { return nil }
+        guard boxes.count >= 2 else { return nil }
+
+        let catalog = boxes.enumerated().map { idx, box in
+            let kind: String
+            switch box.type {
+            case .todo: kind = "aufgabe"
+            case .event: kind = "termin"
+            case .note: kind = "notiz"
+            }
+            return "[\(idx)] id=\(box.id.uuidString) kind=\(kind) text=\(box.rawSpoken)"
+        }.joined(separator: "\n")
+
+        do {
+            let session = LanguageModelSession()
+            let prompt = """
+            Du prüfst Context-Boxes einer Spracherfassung.
+            Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
+
+            Jede Box ist ein Draft (Termin, Aufgabe oder Notiz).
+            Schlage NUR vor, zwei Boxes zu mergen, wenn der spätere Text klar
+            zum früheren Thema zurückkehrt (z. B. „noch was zum Termin…“).
+            Bei Themenwechsel NICHT mergen — Bias: lieber getrennt lassen.
+            Geschwister nicht kollabieren, die verschiedene Absichten sind.
+
+            Antwort als CapturedItems mit genau 0 oder 1 Item:
+            - title: "MERGE:<fromIndex>:<intoIndex>" wenn mergen, sonst leer lassen
+            - kind: "notiz"
+            - when: leer
+            - durationMinutes: 0
+
+            Boxes:
+            \(catalog)
+            """
+            let result = try await session.respond(to: prompt, generating: CapturedItems.self)
+            guard let first = result.content.items.first else { return [] }
+            let title = first.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard title.uppercased().hasPrefix("MERGE:") else { return [] }
+            let parts = title.split(separator: ":").map(String.init)
+            guard parts.count >= 3,
+                  let fromIdx = Int(parts[1]),
+                  let intoIdx = Int(parts[2]),
+                  fromIdx >= 0, intoIdx >= 0,
+                  fromIdx < boxes.count, intoIdx < boxes.count,
+                  fromIdx != intoIdx else { return [] }
+            return [(boxes[fromIdx].id, boxes[intoIdx].id)]
+        } catch {
+            print("Daily: Box-Routing fehlgeschlagen – \(error)")
+            return nil
+        }
+        #else
+        return nil
+        #endif
     }
 
     // MARK: Umwandlung
@@ -251,12 +320,14 @@ enum SmartCapture {
         default:                                 type = .note
         }
 
-        // Uhrzeit am eigenen Titel/when → Termin. Nicht die Uhrzeit eines
-        // anderen Segments aus dem Gesamtsource auf To-Dos legen.
+        // Uhrzeit am eigenen Titel/when → nur schwaches Termin-Signal.
+        // Explizite Notiz-kind vom Modell bleibt Notiz.
         let resolvedType: CaptureType
-        if type != .event,
-           date != nil,
-           CaptureClassifier.clockTime(in: whenRaw + " " + title) != nil {
+        if type == .note {
+            resolvedType = .note
+        } else if type != .event,
+                  date != nil,
+                  CaptureClassifier.clockTime(in: whenRaw + " " + title) != nil {
             resolvedType = .event
         } else {
             resolvedType = type

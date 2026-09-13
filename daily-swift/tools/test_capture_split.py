@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deterministic mirror of CaptureClassifier.splitIntoSegments / partitionGrowing.
+"""Deterministic mirror of CaptureClassifier + BoxRouter.
 
 Run: python3 daily-swift/tools/test_capture_split.py
-Keeps multi-item German cues honest without an iPad.
+Covers segment split, context-box open/extend, soft types, filler.
 """
 from __future__ import annotations
 
@@ -120,11 +120,31 @@ def looks_like_und_obligation(lower: list[str], index: int) -> bool:
 
 
 def matches_cue(lower: list[str], index: int) -> bool:
+    # „Noch was zum Termin…“ nicht an termin-mit schneiden.
+    if is_continuation_termin_cue(lower, index):
+        return False
     for cue in SEGMENT_CUES:
         end = index + len(cue)
         if end <= len(lower) and lower[index:end] == cue:
             return True
     return looks_like_und_obligation(lower, index)
+
+
+def is_continuation_termin_cue(lower: list[str], index: int) -> bool:
+    if index >= len(lower) or lower[index] != "termin":
+        return False
+    start = max(0, index - 4)
+    before = lower[start:index]
+    joined = " ".join(before)
+    return (
+        "noch was zum" in joined
+        or "noch was zur" in joined
+        or "noch was zu" in joined
+        or joined.endswith("zum")
+        or joined.endswith("zur")
+        or before[-2:] == ["noch", "zum"]
+        or before[-2:] == ["noch", "zur"]
+    )
 
 
 def split_at_cues(sentence: str) -> list[str]:
@@ -355,16 +375,6 @@ def split_into_segments(raw: str) -> list[str]:
     return result or [raw]
 
 
-def partition_growing(raw: str) -> tuple[list[str], str | None]:
-    trimmed = raw.strip()
-    if not trimmed:
-        return [], None
-    segments = split_into_segments(trimmed)
-    if len(segments) == 1:
-        return [], segments[0]
-    return segments[:-1], segments[-1]
-
-
 def tokenize(text: str) -> list[str]:
     return re.findall(r"[0-9a-zäöüß:]+", text.lower())
 
@@ -416,38 +426,216 @@ def day_offset(words: list[str]) -> int | None:
     return None
 
 
-def classify_kind(raw: str) -> str:
-    text = raw.lower()
-    words = tokenize(text)
-    if not words:
-        return "note"
-    if any(words[0].startswith(p) for p in NOTE_PHRASES if " " not in p):
-        return "note"
-    if looks_like_past(words) and not looks_like_strong_todo(text, words):
-        return "note"
-    # Uhrzeit → Termin (wie CaptureClassifier.timeOfDay), inkl. „1330“.
-    if (
+# --- BoxRouter mirror (filler + open/extend + soft classify) ---
+
+FILLER = {"äh", "ähm", "ähh", "ähmh", "hm", "hmm", "mhm", "ähhm", "öh", "öhm", "eh", "ehm"}
+GREETING_SPAM = {"hallo", "hey", "hi", "servus", "moin", "hallöchen"}
+CONTINUATION = [
+    "noch was zum", "noch was zur", "noch was zu",
+    "dazu noch", "dazu:", "und zwar", "nämlich",
+    "zum termin", "zur erinnerung", "wegen dem", "wegen der",
+    "zurück zum", "noch zum", "noch zur",
+    "wie gesagt", "wie besprochen",
+]
+STOPWORDS = {
+    "ich", "du", "er", "sie", "es", "wir", "ihr", "und", "oder", "aber",
+    "dann", "noch", "auch", "der", "die", "das", "dem", "den", "des",
+    "ein", "eine", "einer", "einem", "einen", "im", "in", "am", "an",
+    "auf", "zu", "zum", "zur", "mit", "von", "für", "so", "mal", "ja",
+    "nein", "ist", "bin", "war", "habe", "hat", "wird", "werden",
+    "um", "uhr", "heute", "morgen", "übermorgen", "uebermorgen",
+}
+TOPIC_LEX = {
+    "termin", "arzt", "ärztin", "zahnarzt", "treffen", "meeting",
+    "park", "dienst", "schule", "training", "erinnerung", "notiz",
+    "aufgabe", "zimmer", "rosen", "saskia", "aufstehen",
+}
+EVENT_ANCHOR_WORDS = {
+    "verabredet", "termin", "termine", "treffe", "treffen",
+    "meeting", "besprechung", "date",
+}
+
+
+def strip_filler(raw: str) -> str:
+    words = raw.strip().split()
+    while words:
+        lower = words[0].lower().strip(".,!?;:\"'„“")
+        if lower in GREETING_SPAM or lower in FILLER:
+            words.pop(0)
+            continue
+        break
+    words = [w for w in words if w.lower().strip(".,!?;:\"'„“") not in FILLER]
+    return " ".join(words).strip() or raw.strip()
+
+
+def has_continuation(text: str) -> bool:
+    lower = text.lower()
+    return any(p in lower for p in CONTINUATION)
+
+
+def significant_tokens(text: str) -> set[str]:
+    toks = tokenize(text)
+    return {t for t in toks if len(t) >= 3 and t not in STOPWORDS and t not in FILLER}
+
+
+def people_hints(text: str) -> set[str]:
+    words = text.split()
+    people: set[str] = set()
+    for i, word in enumerate(words):
+        lower = word.lower().strip(".,!?;:\"'„“")
+        if lower == "mit" and i + 1 < len(words):
+            nxt = words[i + 1].lower().strip(".,!?;:\"'„“")
+            if len(nxt) >= 3 and nxt not in STOPWORDS:
+                people.add(nxt)
+        if i > 0 and word[:1].isupper() and len(word) >= 3:
+            people.add(lower)
+    return people
+
+
+def has_clock(words: list[str]) -> bool:
+    return (
         "uhr" in words
         or "halb" in words
         or any(":" in w for w in words)
         or any(is_compact_clock(w) for w in words)
-    ):
-        return "event"
+    )
+
+
+def classify_kind(raw: str) -> str:
+    """Soft provisional type — mirrors CaptureClassifier (no hard time⇒event)."""
+    text = raw.lower()
+    words = tokenize(text)
+    if not words:
+        return "note"
+    # Explicit note phrase early → note (even with clock).
+    if any(words[0].startswith(p) for p in NOTE_PHRASES if " " not in p):
+        return "note"
+    if any(p in text for p in NOTE_PHRASES if " " in p):
+        return "note"
+    if looks_like_past(words) and not looks_like_strong_todo(text, words):
+        return "note"
+
+    strong_todo = looks_like_strong_todo(text, words)
+    todoish = looks_like_todo(text, words)
+    appointment = looks_like_appointment(words)
+    meeting = looks_like_meeting(text, words)
+    eventish = appointment or meeting or any(w in EVENT_ANCHOR_WORDS for w in words)
     day = day_offset(words)
-    if (looks_like_appointment(words) or looks_like_meeting(text, words)) and day is not None:
-        return "event"
-    # Explizites „Termin…“ ohne Infinitiv-Einkauf.
-    if "termin" in words and not any(w in TODO_INF for w in words):
-        return "event"
-    if looks_like_todo(text, words):
+    clock = has_clock(words)
+
+    # Termin-Kontext vor bloßem To-Do, außer starkes Pflicht-Cue ohne Appointment.
+    if eventish and (not strong_todo or appointment or meeting):
+        if day is not None or clock or any(w in EVENT_ANCHOR_WORDS for w in words):
+            return "event"
+
+    if todoish:
         return "todo"
-    if day is not None:
+
+    # Uhrzeit allein = schwaches Event-Signal (provisorisch).
+    if clock and not todoish:
+        return "event"
+    if day is not None and not todoish:
         return "event"
     return "note"
 
 
-# (raw, expect_n, label, optional expected kinds)
-CASES: list[tuple] = [
+def relatedness(chunk: str, box_text: str, box_kind: str) -> float:
+    a = significant_tokens(chunk)
+    b = significant_tokens(box_text)
+    if not a or not b:
+        return 0.0
+    shared = a & b
+    jaccard = len(shared) / len(a | b)
+    people_hit = bool(people_hints(chunk) & people_hints(box_text))
+    score = jaccard
+    if people_hit:
+        score += 0.35
+    topic_boost = len(shared & TOPIC_LEX)
+    for topic in TOPIC_LEX:
+        in_chunk = topic in a or any(topic in t for t in a)
+        in_box = topic in b or any(topic in t for t in b)
+        if in_chunk and in_box:
+            topic_boost += 1
+    if topic_boost:
+        score += 0.12 * min(topic_boost, 3)
+    provisional = classify_kind(chunk)
+    if provisional != box_kind and jaccard < 0.45:
+        score *= 0.55
+    return min(1.0, score)
+
+
+def preferred_continuation_target(chunk: str, boxes: list[tuple[str, str]]) -> int | None:
+    lower = chunk.lower()
+    provisional = classify_kind(chunk)
+    if "termin" in lower or "erinnerung" in lower:
+        for i in range(len(boxes) - 1, -1, -1):
+            if boxes[i][1] == "event":
+                return i
+    for i in range(len(boxes) - 1, -1, -1):
+        if boxes[i][1] == provisional:
+            return i
+    if len(boxes) == 1:
+        return 0
+    return len(boxes) - 1 if boxes else None
+
+
+def route_chunk(chunk: str, boxes: list[tuple[str, str]]) -> str:
+    """Return 'extend:i' or 'open' — mirrors BoxRouter.route."""
+    cleaned = strip_filler(chunk)
+    if not cleaned or not boxes:
+        return "open"
+    continuation = has_continuation(cleaned)
+    best_i, best_score = -1, 0.0
+    for i, (text, kind) in enumerate(boxes):
+        score = relatedness(cleaned, text, kind)
+        if score > best_score:
+            best_score, best_i = score, i
+    if continuation and best_i >= 0 and best_score >= 0.22:
+        return f"extend:{best_i}"
+    if continuation:
+        target = preferred_continuation_target(cleaned, boxes)
+        if target is not None:
+            return f"extend:{target}"
+    if best_i >= 0 and best_score >= 0.55:
+        return f"extend:{best_i}"
+    if best_score >= 0.38 and continuation and best_i >= 0:
+        return f"extend:{best_i}"
+    return "open"
+
+
+def build_boxes(segments: list[str]) -> list[tuple[str, str]]:
+    boxes: list[tuple[str, str]] = []
+    for seg in segments:
+        cleaned = strip_filler(seg)
+        if not cleaned:
+            continue
+        decision = route_chunk(cleaned, boxes)
+        if decision.startswith("extend:"):
+            idx = int(decision.split(":")[1])
+            text, kind = boxes[idx]
+            combined = f"{text} {cleaned}".strip()
+            # Continuation inherits box kind.
+            if has_continuation(cleaned):
+                boxes[idx] = (combined, kind)
+            else:
+                boxes[idx] = (combined, classify_kind(combined))
+        else:
+            boxes.append((cleaned, classify_kind(cleaned)))
+    return boxes
+
+
+def partition_growing(raw: str) -> tuple[list[str], str | None]:
+    cleaned = strip_filler(raw.strip())
+    if not cleaned:
+        return [], None
+    segments = split_into_segments(cleaned)
+    if len(segments) == 1:
+        return [], segments[0]
+    return segments[:-1], segments[-1]
+
+
+# (raw, expect_n, label, optional expected kinds) — segment count before box-merge
+SEGMENT_CASES: list[tuple] = [
     (
         "Bananen kaufen und dann morgen mit Saskia um 13 Uhr in den Park",
         2,
@@ -490,7 +678,6 @@ CASES: list[tuple] = [
         "single event",
         None,
     ),
-    # Rico: eine Mic-Session, drei Absichten — ohne „und dann“.
     (
         "Hallo Käse kaufen Mit Saskia Dienst gehen am Freitag "
         "Gestern war ich einkaufen mit meiner Mam und da sowas krasses "
@@ -499,7 +686,6 @@ CASES: list[tuple] = [
         "rico three-intent",
         ["todo", "event", "note"],
     ),
-    # Rico: Aufstehen / Saskia / Zimmer / Rosen — Pflicht-Cues + Und-Split.
     (
         "Morgen um 4:30 Uhr steh ich auf und dann gehe ich später noch mit Saskia "
         "am Nachmittag so 1330 wahrscheinlich im Dienst Ich muss mein Zimmer noch "
@@ -510,13 +696,57 @@ CASES: list[tuple] = [
     ),
 ]
 
+# Context-box scenarios (after BoxRouter open/extend)
+BOX_CASES: list[tuple] = [
+    # (1) Termin dann unrelated todo → 2 boxes
+    (
+        "Arzttermin morgen um 10 Uhr außerdem Bananen kaufen",
+        2,
+        "termin then todo → 2 boxes",
+        ["event", "todo"],
+    ),
+    # (2) Termin dann mehr Detail zum selben Termin → 1 box
+    (
+        "Arzttermin morgen um 10 Uhr. Noch was zum Termin mit Dr Müller",
+        1,
+        "termin then detail → 1 box",
+        ["event"],
+    ),
+    # (3) Notiz mit Samstag 12 Uhr bleibt Notiz
+    (
+        "Notiz Samstag 12 Uhr trifft sich die Gruppe im Park",
+        1,
+        "note with clock stays note",
+        ["note"],
+    ),
+    # (4) Filler stripped
+    (
+        "äh äh hallo hallo Bananen kaufen",
+        1,
+        "filler stripped",
+        ["todo"],
+    ),
+    # (5) Over-merge wake/saskia/chores → ~4 when topics diverge
+    (
+        "Morgen um 4:30 Uhr steh ich auf und dann gehe ich später noch mit Saskia "
+        "am Nachmittag so 1330 wahrscheinlich im Dienst Ich muss mein Zimmer noch "
+        "aufräumen Und neue Rosen noch kaufen",
+        4,
+        "wake-saskia-chores boxes ~4",
+        ["event", "event", "todo", "todo"],
+    ),
+]
+
 
 def main() -> int:
     failed = 0
-    for row in CASES:
+
+    print("=== Segment split (legacy) ===")
+    for row in SEGMENT_CASES:
         raw, expect_n, label = row[0], row[1], row[2]
         expect_kinds = row[3] if len(row) > 3 else None
-        segs = split_into_segments(raw)
+        cleaned = strip_filler(raw)
+        segs = split_into_segments(cleaned)
         complete, live = partition_growing(raw)
         ok = len(segs) == expect_n
         if expect_n > 1:
@@ -528,12 +758,48 @@ def main() -> int:
         if not ok:
             failed += 1
         print(f"{status} [{label}] n={len(segs)} expect={expect_n} kinds={kinds}")
-        print(f"  segs: {segs}")
-        print(f"  complete={complete!r} live={live!r}")
+        if not ok:
+            print(f"  segs: {segs}")
+
+    print("\n=== Context boxes (BoxRouter) ===")
+    for raw, expect_n, label, expect_kinds in BOX_CASES:
+        cleaned = strip_filler(raw)
+        segs = split_into_segments(cleaned)
+        boxes = build_boxes(segs)
+        kinds = [k for _, k in boxes]
+        ok = len(boxes) == expect_n and kinds == expect_kinds
+        # Filler case: ensure filler tokens gone from box text
+        if "filler" in label:
+            text = boxes[0][0].lower() if boxes else ""
+            ok = ok and "äh" not in text and not text.startswith("hallo")
+        status = "PASS" if ok else "FAIL"
+        if not ok:
+            failed += 1
+        print(f"{status} [{label}] boxes={len(boxes)} expect={expect_n} kinds={kinds}")
+        if not ok:
+            print(f"  segs={segs}")
+            print(f"  boxes={boxes}")
+
+    # Soft-type unit checks
+    print("\n=== Soft type heuristics ===")
+    soft_checks = [
+        ("Notiz Samstag 12 Uhr Treffen", "note"),
+        ("Morgen Bananen kaufen", "todo"),
+        ("In einer Woche Hose besorgen", "todo"),
+        ("Arzttermin morgen um 10 Uhr", "event"),
+    ]
+    for text, expect in soft_checks:
+        got = classify_kind(text)
+        ok = got == expect
+        if not ok:
+            failed += 1
+        print(f"{'PASS' if ok else 'FAIL'} soft [{text!r}] → {got} expect={expect}")
+
+    total = len(SEGMENT_CASES) + len(BOX_CASES) + len(soft_checks)
     if failed:
-        print(f"\n{failed} failed")
+        print(f"\n{failed} failed / {total} checks")
         return 1
-    print(f"\nAll {len(CASES)} cases passed")
+    print(f"\nAll {total} checks passed")
     return 0
 
 

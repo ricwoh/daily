@@ -231,6 +231,13 @@ Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 - Hinweis: Nocturne-PR #14 ändert `TodayView` stark — Variante A basiert auf `main`; Briefing-Logik steckt in eigenen Dateien (`MorningBriefing.swift`, `EventKitBridge.swift`), damit Merge später sauber bleibt.
 - **Pause-Wipe / Commit-Store (Retest):** Transkript akkumuliert über Pausen (`finalizedPrefix` + Partial). Splitter nur inhaltlich. Fertige Draft-Karten landen im **Commit-Store** (stabile ID + Rohtext); UI liest fertige Karten nur daher — nie aus SFSpeech-Buffer. Refiner async pro Segment. Kein Silence-Commit. Morgenbriefing ausgeblendet.
 
+### Context-Boxes (2026-09-13)
+- Architektur: **Splitter → BoxRouter (open/extend/retarget) → sticky Boxes → Refiner/AI-Routing async**.
+- Typen sind **provisorisch** (schwache Signale): keine harten Regeln „Uhrzeit ⇒ Termin“ / „kaufen ⇒ To-Do“. Notiz mit Uhrzeit bleibt Notiz; To-Do darf „morgen …“.
+- Bias: bei Themenwechsel **lieber neue Box**; Rückkehr („noch was zum Termin…“) hängt an **früherer** Box.
+- Deterministischer Check: `python3 daily-swift/tools/test_capture_split.py` (Segment + Box-Szenarien).
+- Retest iPad: Termin+Detail → 1 Karte; Termin+Todo → 2; wake/Saskia/Chores → ~4; Filler weg; Speichern multi-item.
+
 ### Multi-Item-Capture — Soll-Beispiele (Splitter)
 Deterministischer Check: `python3 daily-swift/tools/test_capture_split.py`
 
