@@ -979,17 +979,21 @@ enum CaptureClassifier {
                             calendar: Calendar = .current) -> [CaptureSuggestion] {
         let cleaned = BoxRouter.stripFiller(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !cleaned.isEmpty else { return [] }
+        if BoxRouter.isClearlyIrrelevant(cleaned) { return [] }
         let segments = splitIntoSegments(cleaned)
+            .filter { !BoxRouter.isClearlyIrrelevant($0) }
         let boxes = BoxRouter.buildBoxes(from: segments, now: now, calendar: calendar)
         return exclusivePerSegment(boxes)
     }
 
     /// Ein gesprochenes Segment → genau ein Draft (kein Split, kein Listen-Wipe).
+    /// `nil` = irrelevant (Smalltalk) oder leer — keine Box.
     static func classifySegment(_ raw: String,
                                 now: Date = Date(),
                                 calendar: Calendar = .current) -> CaptureSuggestion? {
         let trimmed = BoxRouter.stripFiller(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return nil }
+        guard !BoxRouter.isClearlyIrrelevant(trimmed) else { return nil }
         var item = classify(trimmed, now: now, calendar: calendar)
         item.rawSpoken = trimmed
         // Einzelnes Segment: To-Do schlägt Notiz (nie beide).
@@ -999,10 +1003,13 @@ enum CaptureClassifier {
     /// Wachsendes Transkript → abgeschlossene Prefixe + Live-Ende.
     /// Abschluss nur inhaltlich (Satzzeichen / Cues / Typwechsel), nie Silence.
     /// Filler wird vorher gestrichen; Box-Routing passiert im Commit-Store.
+    /// Irrelevante Segmente fliegen raus (keine Live-Box für „Hallo hallo“).
     static func partitionGrowing(_ raw: String) -> (complete: [String], live: String?) {
         let cleaned = BoxRouter.stripFiller(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !cleaned.isEmpty else { return ([], nil) }
+        if BoxRouter.isClearlyIrrelevant(cleaned) { return ([], nil) }
         let segments = splitIntoSegments(cleaned)
+            .filter { !BoxRouter.isClearlyIrrelevant($0) }
         guard let last = segments.last else { return ([], nil) }
         if segments.count == 1 { return ([], last) }
         return (Array(segments.dropLast()), last)

@@ -472,7 +472,57 @@ def strip_filler(raw: str) -> str:
             continue
         break
     words = [w for w in words if w.lower().strip(".,!?;:\"'„“") not in FILLER]
-    return " ".join(words).strip() or raw.strip()
+    # Leer = irrelevant (nicht Original zurück — sonst „Hallo hallo“ → Notiz-Box).
+    return " ".join(words).strip()
+
+
+POLITENESS_NOISE = {
+    "hallo", "hey", "hi", "servus", "moin", "hallöchen",
+    "tschüss", "tschüs", "tschuss", "ciao", "bye",
+    "danke", "dankeschön", "dankeschoen", "bitte",
+    "grüße", "grüsse", "gruß", "gruss", "liebe", "lieben", "viele",
+    "geht", "gehts", "dir", "euch", "ihnen",
+    "bis", "bald", "dann", "später", "spaeter", "wieder",
+    "wie", "naja", "also", "okay", "ok", "jo", "na", "nee",
+    "schön", "schoen", "schönen", "schoenen", "tag", "noch",
+    "alles", "klar", "gut", "super", "cool",
+}
+PURE_CHITCHAT = [
+    "wie geht", "wie gehts", "wie geht's", "wie geht es",
+    "liebe grüße", "liebe grüsse", "viele grüße", "viele grüsse",
+    "schönen tag", "schoenen tag", "schönen tag noch", "schoenen tag noch",
+    "bis bald", "bis dann", "bis später", "bis spaeter",
+    "alles klar", "na dann", "okay dann",
+]
+
+
+def substance_tokens(text: str) -> list[str]:
+    toks = tokenize(text)
+    return [
+        t for t in toks
+        if len(t) >= 2
+        and t not in FILLER
+        and t not in GREETING_SPAM
+        and t not in POLITENESS_NOISE
+        and t not in STOPWORDS
+    ]
+
+
+def is_clearly_irrelevant(raw: str) -> bool:
+    """Mirror BoxRouter.isClearlyIrrelevant — weak fallback only."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return True
+    stripped = strip_filler(trimmed)
+    if not stripped:
+        return True
+    substance = substance_tokens(stripped)
+    if not substance:
+        return True
+    lower = stripped.lower()
+    if any(lower == p or lower.startswith(p + " ") or lower.startswith(p) for p in PURE_CHITCHAT):
+        return len(substance) <= 1
+    return False
 
 
 def has_continuation(text: str) -> bool:
@@ -614,7 +664,7 @@ def build_boxes(segments: list[str]) -> list[tuple[str, str]]:
     boxes: list[tuple[str, str]] = []
     for seg in segments:
         cleaned = strip_filler(seg)
-        if not cleaned:
+        if not cleaned or is_clearly_irrelevant(cleaned):
             continue
         decision = route_chunk(cleaned, boxes)
         if decision.startswith("extend:"):
@@ -633,9 +683,11 @@ def build_boxes(segments: list[str]) -> list[tuple[str, str]]:
 
 def partition_growing(raw: str) -> tuple[list[str], str | None]:
     cleaned = strip_filler(raw.strip())
-    if not cleaned:
+    if not cleaned or is_clearly_irrelevant(cleaned):
         return [], None
-    segments = split_into_segments(cleaned)
+    segments = [s for s in split_into_segments(cleaned) if not is_clearly_irrelevant(s)]
+    if not segments:
+        return [], None
     if len(segments) == 1:
         return [], segments[0]
     return segments[:-1], segments[-1]
@@ -801,8 +853,37 @@ def ai_contract_partition(transcript: str) -> list[Box]:
             Box(id="new1", kind="event", title="Dienst mit Saskia", raw="13:00 Uhr morgen mit Saskia Dienst"),
             Box(id="new2", kind="event", title="mit Tobi", raw="am Freitag mit Tobi um 16:00 Uhr"),
         ]
+    # Pure chitchat → AI returns zero boxes (discard).
+    if is_clearly_irrelevant(t):
+        return []
     # Unknown utterances: contract harness has no opinion (AI decides on device).
     return []
+
+
+# Drop vs keep (Rico): weak fallback + AI-contract discard
+DISCARD_CASES: list[tuple[str, bool, str]] = [
+    # (text, expect_discard, label)
+    ("Hallo hallo", True, "drop greeting spam"),
+    ("Wie geht's dir", True, "drop wie geht's"),
+    ("Wie gehts dir heute", True, "drop wie gehts"),
+    ("Liebe Grüße Rico", True, "drop liebe grüße"),
+    ("äh äh hm", True, "drop filler only"),
+    ("Bis bald", True, "drop bis bald"),
+    ("Käse kaufen", False, "keep shopping todo"),
+    ("Morgen Bananen kaufen", False, "keep todo with day"),
+    ("13:00 Uhr morgen mit Saskia Dienst", False, "keep calendar intent"),
+    (
+        "Gestern war ich einkaufen mit meiner Mam und da sowas krasses passiert",
+        False,
+        "keep narrative note",
+    ),
+    ("Hallo Käse kaufen", False, "keep todo after greeting strip"),
+    (
+        "Notiz an mich: Idee für den Urlaub nächstes Jahr",
+        False,
+        "keep explicit note",
+    ),
+]
 
 
 def main() -> int:
@@ -862,6 +943,37 @@ def main() -> int:
             failed += 1
         print(f"{'PASS' if ok else 'FAIL'} soft [{text!r}] → {got} expect={expect}")
 
+    print("\n=== Discard irrelevant speech (drop vs keep) ===")
+    for text, expect_drop, label in DISCARD_CASES:
+        irrelevant = is_clearly_irrelevant(text)
+        cleaned = strip_filler(text)
+        boxes = build_boxes(split_into_segments(cleaned) if cleaned else [])
+        dropped = irrelevant or len(boxes) == 0
+        # Keep cases must produce ≥1 box; drop cases must produce 0.
+        if expect_drop:
+            ok = dropped and len(boxes) == 0
+        else:
+            ok = (not irrelevant) and len(boxes) >= 1
+        if not ok:
+            failed += 1
+        print(
+            f"{'PASS' if ok else 'FAIL'} [{label}] "
+            f"irrelevant={irrelevant} boxes={len(boxes)} expect_drop={expect_drop}"
+        )
+        if not ok:
+            print(f"  text={text!r} cleaned={cleaned!r} boxes={boxes}")
+
+    # AI contract: pure chitchat → 0 boxes
+    print("\n=== AI discard contract ===")
+    for text, expect_drop, label in DISCARD_CASES:
+        if not expect_drop:
+            continue
+        ai_items = ai_contract_partition(text)
+        ok = len(ai_items) == 0
+        if not ok:
+            failed += 1
+        print(f"{'PASS' if ok else 'FAIL'} [AI discard {label}] boxes={len(ai_items)} expect=0")
+
     print("\n=== AI BoxRouter contract (intelligence-first) ===")
     # Heuristik allein darf Over-Merge haben — AI muss auftrennen.
     segs = split_into_segments(strip_filler(RICO_DUAL))
@@ -900,8 +1012,13 @@ def main() -> int:
         failed += 1
     print(f"{'PASS' if stutter_ok else 'FAIL'} [no third box for 16:00/16:40 stutter]")
 
+    discard_keep = len(DISCARD_CASES)
+    ai_discard = sum(1 for _, drop, _ in DISCARD_CASES if drop)
     ai_checks = 3
-    total = len(SEGMENT_CASES) + len(BOX_CASES) + len(soft_checks) + ai_checks
+    total = (
+        len(SEGMENT_CASES) + len(BOX_CASES) + len(soft_checks)
+        + discard_keep + ai_discard + ai_checks
+    )
     if failed:
         print(f"\n{failed} failed / {total} checks")
         return 1

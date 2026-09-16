@@ -42,6 +42,7 @@ final class CaptureCommitStore: ObservableObject {
 
     /// Wachsendes Session-Transkript → Boxes via BoxRouter.
     /// Leerer Recognizer-Glitch → no-op (Karten bleiben).
+    /// Klarer Smalltalk allein → keine neuen Boxes (echte Cards nicht wipen).
     @discardableResult
     func ingest(_ fullText: String) -> [UUID] {
         newlyCommittedIDs = []
@@ -49,12 +50,33 @@ final class CaptureCommitStore: ObservableObject {
         guard !trimmed.isEmpty else { return [] }
 
         let cleaned = BoxRouter.stripFiller(trimmed)
-        guard !cleaned.isEmpty else { return [] }
+        // Gesamtes Session-Transkript = nur Grüße/Füllsel → keine Boxes zeigen.
+        // (Echte Absichten wären noch in cleaned enthalten — kein STT-Wipe.)
+        if cleaned.isEmpty || BoxRouter.isClearlyIrrelevant(cleaned) {
+            if !committed.isEmpty || live != nil {
+                committed = []
+                live = nil
+                newlyCommittedIDs = []
+                unsureRouteIDs.removeAll()
+                // refinedIDs bewusst behalten? Nein — Session hat nichts mehr.
+                refinedIDs.removeAll()
+            }
+            return []
+        }
 
         let parts = CaptureClassifier.partitionGrowing(cleaned)
         reconcileComplete(parts.complete)
         updateLive(parts.live)
         return newlyCommittedIDs
+    }
+
+    /// Einzelne Box verwerfen (AI: discard) — Geschwister bleiben.
+    func discard(id: UUID) {
+        committed.removeAll { $0.id == id }
+        if live?.id == id { live = nil }
+        refinedIDs.remove(id)
+        unsureRouteIDs.remove(id)
+        newlyCommittedIDs.removeAll { $0 == id }
     }
 
     /// Explizit leeren (User hat Textfeld geleert / Sheet zu).
@@ -131,12 +153,11 @@ final class CaptureCommitStore: ObservableObject {
         unsureRouteIDs.remove(targetID)
     }
 
-    /// Primärer AI-BoxRouter: Session neu zuordnen (open/extend/split).
+    /// Primärer AI-BoxRouter: Session neu zuordnen (open/extend/split/discard).
     /// Sticky IDs aus `routed` (bereits aligned). Ersetzt provisional Cards
     /// ohne Wipe-Flicker — gleiche IDs bleiben, neue Absichten kommen dazu.
+    /// Leeres Array = AI verwirft alles Irrelevante (Smalltalk) — bewusst.
     func applyAIRoute(_ routed: [CaptureSuggestion]) {
-        guard !routed.isEmpty else { return }
-
         let previousIDs = Set(displayCards.map(\.id))
         committed = routed
         live = nil
@@ -145,7 +166,8 @@ final class CaptureCommitStore: ObservableObject {
             refinedIDs.insert(box.id)
             unsureRouteIDs.remove(box.id)
         }
-        // IDs die AI weggelassen hat (Inhalt umverteilt) — kein Sticky-Zwang.
+        // Weggelassene IDs (discard / umverteilt) — kein Sticky-Zwang.
+        refinedIDs = refinedIDs.intersection(Set(routed.map(\.id)))
         unsureRouteIDs = unsureRouteIDs.intersection(Set(routed.map(\.id)))
     }
 

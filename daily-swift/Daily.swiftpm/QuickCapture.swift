@@ -633,6 +633,7 @@ struct QuickCaptureSheet: View {
     }
 
     /// Apple Intelligence als BoxRouter — provisional UI bleibt, Reassign ohne Wipe.
+    /// Leeres Ergebnis = Smalltalk verwerfen (kein „Wird angelegt als“).
     private func scheduleAIBoxRouter(for input: String) {
         guard SmartCapture.isAvailable else { return }
         routeTask?.cancel()
@@ -646,6 +647,12 @@ struct QuickCaptureSheet: View {
             }
             if Task.isCancelled { return }
             guard input == text else { return }
+            // Discard-all: AI sagt nur Smalltalk → Cards leeren.
+            if routed.isEmpty {
+                commitStore.applyAIRoute([])
+                usedSmartCapture = true
+                return
+            }
             // Nur anwenden wenn AI etwas Sinnvolles liefert (mind. so viele
             // Absichten wie Heuristik, oder Titel/Typ-Polishing bei gleicher Zahl).
             let before = existing
@@ -694,10 +701,15 @@ struct QuickCaptureSheet: View {
             }
             refiningIDs.remove(id)
             if let smarter {
-                commitStore.applyRefinement(smarter)
-                usedSmartCapture = true
-                if suggestions.count == 1 {
-                    applySingleDefaults()
+                if SmartCapture.isDiscardSuggestion(smarter) {
+                    commitStore.discard(id: id)
+                    usedSmartCapture = true
+                } else {
+                    commitStore.applyRefinement(smarter)
+                    usedSmartCapture = true
+                    if suggestions.count == 1 {
+                        applySingleDefaults()
+                    }
                 }
             }
             // Nach Segment-Refine: Merge nur bei Fortsetzung; Split macht routeSession.

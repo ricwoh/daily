@@ -17,10 +17,10 @@ import FoundationModels
 @available(iOS 26.0, *)
 @Generable
 struct CapturedItem {
-    @Guide(description: "Genau eines dieser Wörter: aufgabe, termin, notiz")
+    @Guide(description: "Genau eines dieser Wörter: aufgabe, termin, notiz, verwerfen")
     var kind: String
 
-    @Guide(description: "Kurzer Titel in der Sprache der Eingabe, ohne Einleitungen wie 'Notiz an mich'. Uhrzeiten und Tageszeiten aus dem Text behalten.")
+    @Guide(description: "Kurzer Titel in der Sprache der Eingabe, ohne Einleitungen wie 'Notiz an mich'. Uhrzeiten und Tageszeiten aus dem Text behalten. Bei kind=verwerfen leer lassen.")
     var title: String
 
     @Guide(description: "Die Zeitangabe wörtlich aus dem Text, inklusive Uhrzeit — zum Beispiel 'morgen 13:30', 'Freitag 17:45', 'um 10 Uhr', 'halb 3'. Niemals die Uhrzeit weglassen, wenn sie im Text vorkommt. Leerer Text nur, wenn wirklich keine Zeit genannt wurde. Rechne kein Datum aus.")
@@ -87,6 +87,7 @@ enum SmartCapture {
     /// Hot-Path: Aufrufer awaiten das nie für Mic/UI/Speichern.
     /// Wichtig: nie mehrere committed Drafts zu einem Eintrag zusammenziehen —
     /// Attribution „Von Apple Intelligence…“ gilt nur Titel/Typ/when dieses Segments.
+    /// `nil` = unavailable; Aufrufer prüft `shouldDiscardSegment` separat bei Bedarf.
     static func refineSegment(_ raw: String,
                               preserving draft: CaptureSuggestion,
                               now: Date = Date()) async -> CaptureSuggestion? {
@@ -103,8 +104,20 @@ enum SmartCapture {
             // Segment-Prompt: genau eine Absicht — Session-Split bleibt Regel-Sache.
             let result = try await session.respond(to: segmentPrompt(for: trimmed, now: now),
                                                    generating: CapturedItems.self)
+            let rawItems = result.content.items
+            // Explizit verwerfen → Aufrufer soll Box droppen (über discardSegment).
+            if !rawItems.isEmpty, rawItems.allSatisfy({ isDiscardKind($0.kind) }) {
+                // Sentinel: leerer Titel + rawSpoken Marker — siehe discardIfNeeded.
+                return CaptureSuggestion(id: draft.id,
+                                         type: draft.type,
+                                         title: "",
+                                         date: nil,
+                                         durationHours: 1,
+                                         whenLabel: "flexibel",
+                                         rawSpoken: Self.discardMarker)
+            }
             // Strikt ein Item: auch wenn das Modell mehrere liefert, nie Session-Merge.
-            let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
+            let items = rawItems.compactMap { convert($0, source: trimmed, now: now) }
             let one = Array(items.prefix(1))
             var merged = reconcile(ai: one, rules: rules, original: trimmed, now: now)
             // reconcile darf hier nie >1 aus Regeln kollabieren — rules.count == 1.
@@ -149,9 +162,25 @@ enum SmartCapture {
         #endif
     }
 
+    /// Marker: refineSegment signalisiert Discard (nicht als Titel speichern).
+    static let discardMarker = "__daily_discard__"
+
+    static func isDiscardSuggestion(_ suggestion: CaptureSuggestion) -> Bool {
+        suggestion.rawSpoken == discardMarker
+    }
+
+    #if canImport(FoundationModels)
+    @available(iOS 26.0, *)
+    private static func isDiscardKind(_ kind: String) -> Bool {
+        let k = kind.lowercased()
+        return k.hasPrefix("verwerf") || k.hasPrefix("discard") || k.hasPrefix("ignor")
+    }
+    #endif
+
     /// Primärer Box-Router (Apple Intelligence): Session-Transkript → Boxes.
-    /// Entscheidet open / extend / split kontinuierlich. Sticky IDs aus
+    /// Entscheidet open / extend / split / discard kontinuierlich. Sticky IDs aus
     /// `existing` wiederverwenden. `nil` = AI unavailable / Fehler → Heuristik lassen.
+    /// Leeres Array = bewusst verwerfen (nur Smalltalk) — provisional Cards droppen.
     /// Nie Mic/Save blockieren — Aufrufer nur async.
     static func routeSession(_ transcript: String,
                              existing: [CaptureSuggestion] = [],
@@ -167,8 +196,18 @@ enum SmartCapture {
                 to: routeSessionPrompt(for: trimmed, existing: existing, now: now),
                 generating: CapturedItems.self
             )
-            let items = result.content.items.compactMap { convert($0, source: trimmed, now: now) }
-            guard !items.isEmpty else { return nil }
+            let rawItems = result.content.items
+            let items = rawItems.compactMap { convert($0, source: trimmed, now: now) }
+            // Alles verworfen oder leer geantwortet: nur droppen wenn klar irrelevant
+            // oder Modell explizit verwerfen markiert — sonst provisional behalten.
+            if items.isEmpty {
+                let explicitDiscard = !rawItems.isEmpty
+                    && rawItems.allSatisfy { isDiscardKind($0.kind) }
+                if explicitDiscard || BoxRouter.isClearlyIrrelevant(trimmed) {
+                    return []
+                }
+                return nil
+            }
             // Wenn AI klar mehr Absichten sieht als die Heuristik: AI gewinnt
             // (z. B. zwei Termine in einer Mic-Session). Sonst mit Regeln mergen.
             let rules = CaptureClassifier.classifyAll(trimmed, now: now)
@@ -180,7 +219,10 @@ enum SmartCapture {
             } else {
                 merged = reconcile(ai: items, rules: rules, original: trimmed, now: now)
             }
-            guard !merged.isEmpty else { return nil }
+            // AI hat Absichten behalten — leeres merge nur droppen wenn irrelevant.
+            if merged.isEmpty {
+                return BoxRouter.isClearlyIrrelevant(trimmed) ? [] : nil
+            }
             return alignStickyIDs(ai: merged, existing: existing, transcript: trimmed)
         } catch {
             print("Daily: Session-Box-Routing fehlgeschlagen – \(error)")
@@ -303,6 +345,14 @@ enum SmartCapture {
         Bei klarem Themenwechsel → neue Box. Bei Rückbezug („noch was zum Termin…“)
         → zur passenden früheren Absicht dazulegen.
 
+        Verwerfen (wichtig):
+        - Smalltalk, Grüße, Füllgerede ohne Notiz/To-Do/Erinnerung → KEIN Eintrag.
+          Entweder weglassen oder kind=verwerfen (title leer).
+          Beispiele DROP: „Hallo hallo“, „Wie geht’s dir…“, „Liebe Grüße Rico“,
+          reine Floskeln, unsinnige Fragmente ohne Handlung oder Merk-Inhalt.
+        - Echte Notizen/Stories, Einkaufs-To-Dos, Kalender-Absichten → BEHALTEN.
+        - Gemischte Session: nur die irrelevanten Teile weglassen, Rest als Boxes.
+
         Wichtig (Kalender):
         - Zwei Termine mit unterschiedlicher Person und/oder anderem Tag/Uhrzeit
           = ZWEI Boxes, auch wenn beide kind=termin und mit „und“ verbunden.
@@ -311,12 +361,12 @@ enum SmartCapture {
         - „16:00 Uhr 16:40 Uhr“ hintereinander ohne neue Person = Stottern/Korrektur,
           EIN Termin (spätere oder erste Zeit), keine dritte Box erfinden.
         - Nie zwei Kalender-Absichten in einen Draft kollabieren.
-        - Bias: lieber eine Box zu viel als Over-Merge.
+        - Bias: lieber eine Box zu viel als Over-Merge — außer bei klarem Smalltalk.
 
         Weitere Regeln:
         - Uhrzeit allein ≠ Termin; „Notiz Samstag 12 Uhr“ bleibt notiz.
         - Einkauf/Imperativ → aufgabe. Vergangenheit → notiz.
-        - kind: aufgabe | termin | notiz — pro Absicht genau eines.
+        - kind: aufgabe | termin | notiz | verwerfen — pro Absicht genau eines.
         - title: worum es geht inkl. Name/Ort; ohne „äh“, „und dann“.
         - when: Zeit wörtlich inkl. Uhrzeit, sonst leer. Nicht selbst datieren.
         - durationMinutes: Termin default 60, sonst 0.
@@ -351,6 +401,9 @@ enum SmartCapture {
                 60 wenn keine genannt wurde. Sonst 0.
 
         Wichtig:
+        - Smalltalk/Grüße/Füllgerede ohne Notiz/To-Do/Erinnerung → weglassen oder
+          kind=verwerfen. DROP: „Hallo hallo“, „Wie geht’s dir“, „Liebe Grüße Rico“.
+          Echte Stories/Notizen und handlungsfähige Absichten behalten.
         - Ein Satzteil ohne eigene Handlung ist kein eigener Eintrag.
           "das mache ich morgen früh" gehört zum Eintrag davor, nicht daneben.
         - Sorten, Namen und Mengen gehören zu dem Ding, das davor genannt wurde:
@@ -400,14 +453,15 @@ enum SmartCapture {
 
         Gib genau einen Eintrag zurück (items-Länge 1). Nicht weiter aufteilen.
         Andere Boxes der Session existieren separat — nicht mit diesem Text mergen.
-        - kind: "aufgabe" | "termin" | "notiz"
+        - kind: "aufgabe" | "termin" | "notiz" | "verwerfen"
+          • Smalltalk/Grüße/Füllgerede ohne Merk- oder Handlungsinhalt → verwerfen
           • mit Person + Wochentag/Tag/Uhrzeit + Treffen-Kontext → termin
           • Vergangenheit / Erzählung / explizite Notiz-Ankündigung → notiz
             (auch wenn eine Uhrzeit vorkommt, z. B. „Notiz Samstag 12 Uhr“)
           • Einkauf / Imperativ / Infinitiv-Erledigung → aufgabe
             (auch mit „morgen“ / „in einer Woche“)
           • Uhrzeit allein ist KEIN Grund für termin
-        - title: kurz, ohne Einleitungen („ich muss“, „und dann“, „äh“)
+        - title: kurz, ohne Einleitungen („ich muss“, „und dann“, „äh“); bei verwerfen leer
         - when: Zeitangabe wörtlich inkl. Uhrzeit, sonst leer
         - durationMinutes: Termin 60 default, sonst 0
 
@@ -481,6 +535,8 @@ enum SmartCapture {
     #if canImport(FoundationModels)
     @available(iOS 26.0, *)
     private static func convert(_ item: CapturedItem, source: String, now: Date) -> CaptureSuggestion? {
+        if isDiscardKind(item.kind) { return nil }
+
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
 

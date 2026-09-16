@@ -35,11 +35,33 @@ enum BoxRouter {
     private static let greetingSpam: Set<String> = [
         "hallo", "hey", "hi", "servus", "moin", "hallöchen",
     ]
+    /// Schwacher Fallback: reine Höflichkeit/Smalltalk ohne Substanz.
+    /// Kein wachsender Keyword-Katalog — AI entscheidet den Rest.
+    private static let politenessNoise: Set<String> = [
+        "hallo", "hey", "hi", "servus", "moin", "hallöchen",
+        "tschüss", "tschüs", "tschuss", "ciao", "bye",
+        "danke", "dankeschön", "dankeschoen", "bitte",
+        "grüße", "grüsse", "gruß", "gruss", "liebe", "lieben", "viele",
+        "geht", "gehts", "dir", "euch", "ihnen", "euch",
+        "bis", "bald", "dann", "später", "spaeter", "wieder",
+        "wie", "naja", "also", "okay", "ok", "jo", "na", "nee",
+        "schön", "schoen", "schönen", "schoenen", "tag", "noch",
+        "alles", "klar", "gut", "super", "cool",
+    ]
+    /// Ganze Äußerung = klarer Smalltalk (nur wenn sonst nichts Substanz).
+    private static let pureChitchatPhrases: [String] = [
+        "wie geht", "wie gehts", "wie geht's", "wie geht es",
+        "liebe grüße", "liebe grüsse", "viele grüße", "viele grüsse",
+        "schönen tag", "schoenen tag", "schönen tag noch", "schoenen tag noch",
+        "bis bald", "bis dann", "bis später", "bis spaeter",
+        "alles klar", "na dann", "okay dann",
+    ]
 
     // MARK: Filler
 
     /// Streicht Fülllaute und wiederholte Begrüßungen am Anfang.
     /// Lässt Notiz-Erzählungen unangetastet.
+    /// Nur Grüße/Füllsel → leerer String (kein Box-Draft).
     static func stripFiller(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
@@ -65,7 +87,43 @@ enum BoxRouter {
         }
         let joined = words.joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return joined.isEmpty ? trimmed : capitalizeFirst(joined)
+        // Leer = irrelevant (nicht Original zurückgeben — sonst „Hallo hallo“ → Notiz-Box).
+        guard !joined.isEmpty else { return "" }
+        return capitalizeFirst(joined)
+    }
+
+    /// Schwacher Last-Resort: klarer Smalltalk / Grüße / Füllgerede ohne
+    /// Notiz, To-Do oder Erinnerung/Termin. AI entscheidet den Rest async.
+    static func isClearlyIrrelevant(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+
+        let stripped = stripFiller(trimmed)
+        if stripped.isEmpty { return true }
+
+        let substance = substanceTokens(stripped)
+        if substance.isEmpty { return true }
+
+        let lower = stripped.lowercased()
+        // „Liebe Grüße Rico“, „Wie geht's dir“ — Phrase + höchstens ein Namens-Rest.
+        if pureChitchatPhrases.contains(where: { lower == $0 || lower.hasPrefix($0 + " ")
+                                                 || lower.hasPrefix($0) }) {
+            return substance.count <= 1
+        }
+        return false
+    }
+
+    private static func substanceTokens(_ text: String) -> [String] {
+        text.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+            .filter { token in
+                token.count >= 2
+                    && !fillerTokens.contains(token)
+                    && !greetingSpam.contains(token)
+                    && !politenessNoise.contains(token)
+                    && !stopwords.contains(token)
+            }
     }
 
     // MARK: Routing
@@ -192,6 +250,8 @@ enum BoxRouter {
         for rawSegment in segments {
             let segment = stripFiller(rawSegment)
             guard !segment.isEmpty else { continue }
+            // Klarer Smalltalk → keine Box (AI darf später noch verfeinern).
+            guard !isClearlyIrrelevant(segment) else { continue }
 
             let decision = route(chunk: segment, boxes: boxes)
             switch decision {
