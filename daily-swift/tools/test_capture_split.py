@@ -3,11 +3,14 @@
 
 Run: python3 daily-swift/tools/test_capture_split.py
 
-Primärer Box-Router in der App: Apple Intelligence (`routeSession`).
-Dieses Skript prüft:
+Primärer Box-Router in der App: BoxDelta (`proposeBoxDelta`), eine Op pro
+8-Wort-Fenster. Dieses Skript prüft:
   1) schwache Heuristik (Last Resort wenn AI fehlt) — Segment/Box-Spiegel
-  2) AI-Vertrag: sticky Rematch + erwartete Box-Anzahl für Dual-Termine
-     (kein Keyword-Splitter für Person+Tag — das macht die on-device KI)
+  2) alten AI-Vertrags-Rest (sticky Rematch)
+  3) BoxDelta-Anwendung mit Stub-Ops (kein On-Device-Modell, keine neuen Cue-Listen):
+     Saskia+Tobi → zweite Op ist open; Rosen/Zimmer nicht an den Dienst;
+     Gruß → discard; Folge zum selben Termin → extend oder retarget.
+     Danach kleben die Boxen: ingest/save ziehen sie nicht wieder zusammen.
 """
 from __future__ import annotations
 
@@ -886,6 +889,378 @@ DISCARD_CASES: list[tuple[str, bool, str]] = [
 ]
 
 
+# --- BoxDelta application (mirrors BoxDelta.swift + CaptureCommitStore.applyBoxDelta) ---
+# Stub-Ops sind der Modell-Vertrag für die Goldsätze, kein Keyword-Splitter.
+# CI hat kein Foundation-Model; geprüft wird, dass die Op hängen bleibt.
+
+DELTA_CLOSED = 8
+DELTA_MAX = 12
+
+
+@dataclass
+class DeltaBox:
+    id: str
+    kind: str
+    title: str
+    raw: str
+
+
+@dataclass
+class Delta:
+    op: str
+    target_id: str | None
+    kind: str
+    title: str
+    window: str
+
+
+def delta_words(text: str) -> list[str]:
+    return text.split()
+
+
+def next_closed_window(text: str, consumed: int) -> tuple[str, int] | None:
+    """Mirror BoxDeltaWindow.nextClosed — exactly 8 words, never above 12."""
+    all_words = delta_words(text)
+    start = min(max(consumed, 0), len(all_words))
+    pending = len(all_words) - start
+    if pending < DELTA_CLOSED:
+        return None
+    take = min(DELTA_CLOSED, DELTA_MAX)
+    return " ".join(all_words[start:start + take]), take
+
+
+class DeltaStore:
+    """Mirror of the sticky BoxDelta commit path. Heuristik schreibt committed nicht um."""
+
+    def __init__(self) -> None:
+        self.committed: list[DeltaBox] = []
+        self.live: DeltaBox | None = None
+        self.consumed = 0
+        self.session = ""
+        self.delta_on = False
+        self.bound: set[str] = set()
+        self.discarded_session = False
+
+    def enable(self) -> None:
+        self.delta_on = True
+
+    def ingest(self, text: str) -> None:
+        """Voller Session-Text. Committete Boxen bleiben."""
+        self.delta_on = True
+        self.session = text.strip()
+        words = delta_words(self.session)
+        if len(words) < self.consumed:
+            self.consumed = len(words)
+        self._refresh_tail()
+
+    def peek(self) -> tuple[str, int] | None:
+        if not self.delta_on:
+            return None
+        return next_closed_window(self.session, self.consumed)
+
+    def _pending(self) -> list[str]:
+        words = delta_words(self.session)
+        return words[min(self.consumed, len(words)):]
+
+    def _is_prefix(self, window: str) -> bool:
+        want = delta_words(window)
+        pending = self._pending()
+        return bool(want) and pending[:len(want)] == want
+
+    def apply(self, delta: Delta) -> bool:
+        self.delta_on = True
+        if not self._is_prefix(delta.window):
+            return False
+        if delta.op == "open":
+            self._open(delta)
+        elif delta.op in ("extend", "retarget"):
+            if delta.target_id and any(b.id == delta.target_id for b in self.committed):
+                self._extend(delta)
+            else:
+                self._open(delta)
+        elif delta.op == "discard":
+            self._discard(delta)
+        else:
+            return False
+        return True
+
+    def _open(self, delta: Delta) -> None:
+        if self.live and all(b.id != self.live.id for b in self.committed):
+            box_id = self.live.id
+        else:
+            box_id = str(uuid.uuid4())
+        kind = delta.kind if delta.kind != "none" else "note"
+        title = delta.title or delta.window
+        self.committed.append(DeltaBox(box_id, kind, title, delta.window))
+        self.bound.add(box_id)
+        self.discarded_session = False
+        self.live = None
+        self.consumed += len(delta_words(delta.window))
+        self._refresh_tail()
+
+    def _extend(self, delta: Delta) -> None:
+        for index, box in enumerate(self.committed):
+            if box.id != delta.target_id:
+                continue
+            raw = box.raw if delta.window in box.raw else f"{box.raw} {delta.window}".strip()
+            kind = box.kind if delta.kind == "none" else delta.kind
+            title = delta.title or box.title
+            self.committed[index] = DeltaBox(box.id, kind, title, raw)
+            self.bound.add(box.id)
+            break
+        self.discarded_session = False
+        self.live = None
+        self.consumed += len(delta_words(delta.window))
+        self._refresh_tail()
+
+    def _is_chitchat(self, box: DeltaBox) -> bool:
+        # Rohtext, nicht der Kurztitel — sonst löscht ein Titel „Hallo“ eine echte Box.
+        return is_clearly_irrelevant(box.raw)
+
+    def _discard(self, delta: Delta) -> None:
+        self.consumed += len(delta_words(delta.window))
+        self.live = None
+        if delta.target_id:
+            kept: list[DeltaBox] = []
+            for box in self.committed:
+                if box.id == delta.target_id and self._is_chitchat(box):
+                    self.bound.discard(box.id)
+                    continue
+                kept.append(box)
+            self.committed = kept
+        self._refresh_tail()
+        tail = " ".join(self._pending())
+        if not self.committed and (not tail or is_clearly_irrelevant(tail)):
+            self.discarded_session = True
+
+    def _refresh_tail(self) -> None:
+        tail = " ".join(self._pending()).strip()
+        if not tail or is_clearly_irrelevant(tail):
+            self.live = None
+            return
+        live_id = self.live.id if self.live else f"live-{self.consumed}"
+        self.live = DeltaBox(live_id, "note", tail, tail)
+
+    @property
+    def must_keep_sticky(self) -> bool:
+        return self.delta_on and (self.consumed > 0 or self.discarded_session or bool(self.bound))
+
+    def sticky_for_save(self) -> list[DeltaBox] | None:
+        """None: Heuristik darf noch. Liste (auch leer): classifyAll darf nicht ersetzen."""
+        if not self.must_keep_sticky:
+            return None
+        items = list(self.committed)
+        if self.live and not is_clearly_irrelevant(self.live.raw):
+            if all(box.id != self.live.id for box in items):
+                items.append(self.live)
+        return items
+
+
+def _apply_closed(store: DeltaStore, spec: list[tuple[str, str | None, str, str]]) -> list[str]:
+    """Apply one stub op per closed window. spec entries are (op, target_key, kind, title).
+    target_key '0'/'1' means the committed box opened at that index, captured by id.
+    Returns the op actually applied (open when extend had no id).
+    """
+    applied: list[str] = []
+    ids: dict[str, str] = {}
+    for index, (op, target_key, kind, title) in enumerate(spec):
+        peeked = store.peek()
+        if peeked is None:
+            break
+        window, _count = peeked
+        target_id = None
+        if target_key == "missing":
+            target_id = "missing-id"
+        elif target_key is not None:
+            target_id = ids[target_key]
+        delta = Delta(op, target_id, kind, title, window)
+        ok = store.apply(delta)
+        if not ok:
+            applied.append("stale")
+            continue
+        if op in ("extend", "retarget") and target_id not in {box.id for box in store.committed}:
+            applied.append("open")
+        elif op in ("extend", "retarget") and target_key == "missing":
+            applied.append("open")
+        else:
+            applied.append(op)
+        if index < len(store.committed) and str(index) not in ids:
+            ids[str(index)] = store.committed[index].id
+        # After open, the new box is the last one if this op created it.
+        if store.committed and str(len(store.committed) - 1) not in ids:
+            ids[str(len(store.committed) - 1)] = store.committed[-1].id
+    return applied
+
+
+def run_box_delta_checks() -> tuple[int, int]:
+    failed = 0
+    checks = 0
+
+    def expect(ok: bool, label: str, detail: str = "") -> None:
+        nonlocal failed, checks
+        checks += 1
+        if not ok:
+            failed += 1
+        print(f"{'PASS' if ok else 'FAIL'} [delta {label}]" + (f" {detail}" if detail and not ok else ""))
+
+    saskia = (
+        "13:00 Uhr morgen mit Saskia Dienst und am Freitag mit Tobi um 16:00 Uhr 16:40 Uhr"
+    )
+    rosen = (
+        "Morgen um 4:30 Uhr steh ich auf und dann gehe ich später noch mit Saskia "
+        "am Nachmittag so 1330 wahrscheinlich im Dienst Ich muss mein Zimmer noch "
+        "aufräumen Und neue Rosen noch kaufen"
+    )
+    greeting = "Hallo hallo wie geht's dir heute eigentlich so"
+    follow = (
+        "Arzttermin morgen um 10 Uhr steht fest noch was zum Termin bitte "
+        "Unterlagen mitbringen und Karte nicht vergessen"
+    )
+    cheese_then_hi = (
+        "Käse kaufen heute Abend im Laden noch bitte " + greeting
+    )
+    retarget_text = saskia + " noch was zum Saskia Termin Unterlagen mitbringen bitte"
+
+    # Window shape: 8 words, Saskia and Tobi in different windows.
+    w0 = next_closed_window(saskia, 0)
+    w1 = next_closed_window(saskia, 8)
+    expect(w0 is not None and w1 is not None, "saskia two windows")
+    if w0 and w1:
+        expect(DELTA_CLOSED <= len(w0[0].split()) <= DELTA_MAX, "window 0 size 8-12")
+        expect("Saskia" in w0[0] and "Tobi" not in w0[0], "window 0 is Saskia")
+        expect("Tobi" in w1[0] and "Saskia" not in w1[0], "window 1 is Tobi")
+        expect(len(w0[0].split()) == 8 and len(w1[0].split()) == 8, "stride is 8")
+
+    store = DeltaStore()
+    store.enable()
+    store.ingest(saskia)
+    applied = _apply_closed(store, [
+        ("open", None, "event", "Dienst mit Saskia"),
+        ("open", None, "event", "mit Tobi"),
+    ])
+    expect(applied == ["open", "open"], "saskia+tobi second op is open", str(applied))
+    expect(len(store.committed) == 2, "saskia+tobi two boxes", str(len(store.committed)))
+    expect(
+        store.committed[0].id != store.committed[1].id
+        and "Tobi" not in store.committed[0].raw
+        and "Tobi" in store.committed[1].raw
+        and "Saskia" in store.committed[0].raw,
+        "tobi not glued into saskia",
+    )
+    snapshot = [(box.id, box.raw) for box in store.committed]
+    store.ingest(saskia)
+    expect(
+        [(box.id, box.raw) for box in store.committed] == snapshot,
+        "later ingest keeps sticky split",
+    )
+    saved = store.sticky_for_save()
+    expect(
+        saved is not None and len(saved) == 2 and store.must_keep_sticky,
+        "save ignores heuristic collapse",
+        str(None if saved is None else len(saved)),
+    )
+
+    # Rosen/Zimmer are their own open, not an extend of the Dienst box.
+    rosen_store = DeltaStore()
+    rosen_store.enable()
+    rosen_store.ingest(rosen)
+    rosen_ops = _apply_closed(rosen_store, [
+        ("open", None, "event", "Aufstehen"),
+        ("open", None, "event", "mit Saskia"),
+        ("extend", "1", "event", "Dienst mit Saskia"),
+        ("open", None, "todo", "Zimmer und Rosen"),
+    ])
+    expect(rosen_ops[-1] == "open", "zimmer/rosen op is open", str(rosen_ops))
+    dienst = next((box for box in rosen_store.committed if "Dienst" in box.raw or "Saskia" in box.title), None)
+    chore = next((box for box in rosen_store.committed if "Zimmer" in box.raw or "Rosen" in box.raw), None)
+    expect(dienst is not None and chore is not None and dienst.id != chore.id, "chore is not the dienst box")
+    expect(
+        dienst is not None and "Zimmer" not in dienst.raw and "Rosen" not in dienst.raw,
+        "rosen/zimmer not glued to dienst",
+        dienst.raw if dienst else "",
+    )
+    expect(chore is not None and chore.kind == "todo", "chore kind todo")
+
+    # Greeting discard, and it must not delete a real sibling even if targetId points at it.
+    greet_store = DeltaStore()
+    greet_store.enable()
+    greet_store.ingest(greeting)
+    greet_window = greet_store.peek()
+    expect(greet_window is not None, "greeting fills one window")
+    if greet_window:
+        greet_store.apply(Delta("discard", None, "none", "", greet_window[0]))
+    expect(greet_store.committed == [], "greeting discard opens nothing")
+    expect(greet_store.sticky_for_save() == [], "greeting save does not resurrect")
+
+    sibling = DeltaStore()
+    sibling.enable()
+    sibling.ingest(cheese_then_hi)
+    sibling_ops = _apply_closed(sibling, [
+        ("open", None, "todo", "Käse kaufen"),
+        ("discard", "0", "none", ""),
+    ])
+    expect(sibling_ops == ["open", "discard"], "cheese then discard", str(sibling_ops))
+    expect(
+        len(sibling.committed) == 1 and sibling.committed[0].kind == "todo" and "Käse" in sibling.committed[0].raw,
+        "discard keeps real todo sibling",
+    )
+
+    # Same appointment: extend, and separately retarget onto the earlier box.
+    follow_store = DeltaStore()
+    follow_store.enable()
+    follow_store.ingest(follow)
+    follow_ops = _apply_closed(follow_store, [
+        ("open", None, "event", "Arzttermin"),
+        ("extend", "0", "event", "Arzttermin"),
+    ])
+    expect(follow_ops == ["open", "extend"], "follow-up is extend", str(follow_ops))
+    expect(len(follow_store.committed) == 1, "follow-up stays one box", str(len(follow_store.committed)))
+    expect(
+        "Arzttermin" in follow_store.committed[0].raw and "Unterlagen" in follow_store.committed[0].raw,
+        "follow-up text landed on the appointment",
+    )
+
+    back = DeltaStore()
+    back.enable()
+    back.ingest(retarget_text)
+    back_ops = _apply_closed(back, [
+        ("open", None, "event", "Dienst mit Saskia"),
+        ("open", None, "event", "mit Tobi"),
+        ("retarget", "0", "event", "Dienst mit Saskia"),
+    ])
+    expect(back_ops == ["open", "open", "retarget"], "retarget earlier appointment", str(back_ops))
+    expect(len(back.committed) == 2, "retarget does not create a third box")
+    expect(
+        "Unterlagen" in back.committed[0].raw and "Unterlagen" not in back.committed[1].raw,
+        "retarget appends to saskia not tobi",
+    )
+
+    # extend/retarget without a real id must open, not glue onto the latest box.
+    split = DeltaStore()
+    split.enable()
+    split.ingest(saskia)
+    forced = _apply_closed(split, [
+        ("open", None, "event", "Dienst mit Saskia"),
+        ("extend", "missing", "event", "mit Tobi"),
+    ])
+    expect(forced == ["open", "open"], "invalid extend becomes open", str(forced))
+    expect(
+        len(split.committed) == 2 and "Tobi" not in split.committed[0].raw,
+        "invalid extend does not glue",
+    )
+
+    # Stale window does not wipe.
+    stale = DeltaStore()
+    stale.enable()
+    stale.ingest(saskia)
+    stale.apply(Delta("open", None, "event", "Dienst mit Saskia", next_closed_window(saskia, 0)[0]))  # type: ignore[index]
+    before = [(box.id, box.raw) for box in stale.committed]
+    accepted = stale.apply(Delta("discard", None, "none", "", "völlig anderer text ohne prefix"))
+    expect(accepted is False and [(box.id, box.raw) for box in stale.committed] == before, "stale delta is a no-op")
+
+    return failed, checks
+
+
 def main() -> int:
     failed = 0
 
@@ -1012,12 +1387,16 @@ def main() -> int:
         failed += 1
     print(f"{'PASS' if stutter_ok else 'FAIL'} [no third box for 16:00/16:40 stutter]")
 
+    print("\n=== BoxDelta application (stub, no on-device model) ===")
+    delta_failed, delta_checks = run_box_delta_checks()
+    failed += delta_failed
+
     discard_keep = len(DISCARD_CASES)
     ai_discard = sum(1 for _, drop, _ in DISCARD_CASES if drop)
     ai_checks = 3
     total = (
         len(SEGMENT_CASES) + len(BOX_CASES) + len(soft_checks)
-        + discard_keep + ai_discard + ai_checks
+        + discard_keep + ai_discard + ai_checks + delta_checks
     )
     if failed:
         print(f"\n{failed} failed / {total} checks")

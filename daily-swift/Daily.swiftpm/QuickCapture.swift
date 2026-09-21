@@ -5,7 +5,8 @@ import AVFoundation
 // MARK: - Schnellerfassung (Mic-Button)
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 //
-// Architektur: Splitter (Inhalt) → Commit-Store (sticky Drafts) → Refiner (async).
+// Architektur: provisorischer Schwanz sofort, BoxDelta async (eine Op pro Fenster).
+// Committete Boxen bleiben sticky. Pause steuert keine Grenze.
 // Pause steuert NICHTS: kein Silence-Timer, kein Segment-Commit, kein Clear.
 // SFSpeech ersetzt bestTranscription nach Pause — deshalb app-seitig akkumulieren
 // (`finalizedPrefix`) und fertige Karten nur aus dem Commit-Store lesen.
@@ -426,8 +427,11 @@ struct QuickCaptureSheet: View {
     @State private var refiningIDs: Set<UUID> = []
     @State private var usedSmartCapture = false
     @State private var classifyTask: Task<Void, Never>?
-    /// Debounced Apple-Intelligence BoxRouter (open/extend/split).
-    @State private var routeTask: Task<Void, Never>?
+    /// Laufende BoxDelta für ein eingefrorenes 8-Wort-Fenster. Nicht bei jedem Partial abbrechen.
+    @State private var deltaTask: Task<Void, Never>?
+    @State private var deltaDebounce: Task<Void, Never>?
+    @State private var inFlightWindow: String?
+    @State private var debouncedWindow: String?
     @FocusState private var textFocused: Bool
 
     /// Preview = committed + live aus dem Store.
@@ -559,7 +563,8 @@ struct QuickCaptureSheet: View {
         .onDisappear {
             speech.stop()
             classifyTask?.cancel()
-            routeTask?.cancel()
+            deltaDebounce?.cancel()
+            deltaTask?.cancel()
             for (_, task) in smartTasks { task.cancel() }
             smartTasks.removeAll()
         }
@@ -591,14 +596,17 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Provisorische Heuristik sofort; Apple Intelligence routet Boxes async.
+    /// Provisorische Karte sofort; BoxDelta async, sobald 8 neue Wörter da sind.
     private func scheduleContentSplit(for input: String) {
         classifyTask?.cancel()
-        routeTask?.cancel()
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             // Nur bei wirklich leerem User-Text leeren — nicht bei Speech-Glitch.
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                deltaDebounce?.cancel()
+                deltaTask?.cancel()
+                inFlightWindow = nil
+                debouncedWindow = nil
                 commitStore.reset()
                 refiningIDs.removeAll()
                 usedSmartCapture = false
@@ -606,21 +614,29 @@ struct QuickCaptureSheet: View {
             return
         }
 
-        // Hot-Path: fertige Segmente committen, Live aktualisieren (sofort).
+        if SmartCapture.isAvailable {
+            commitStore.enableDeltaRouting()
+        }
+
+        // Hot-Path: mit BoxDelta nur den uncommitted Schwanz. Sonst Heuristik.
         let newIDs = commitStore.ingest(trimmed)
         if suggestions.count == 1 {
             applySingleDefaults()
         }
+
+        if commitStore.deltaRoutingEnabled {
+            scheduleBoxDelta()
+            return
+        }
+
         for id in newIDs {
             if let draft = commitStore.committed.first(where: { $0.id == id }) {
                 scheduleSmartCapture(for: draft)
             }
         }
 
-        // Primärer Box-Router: AI entscheidet open/extend/split kontinuierlich.
-        scheduleAIBoxRouter(for: trimmed)
-
         // Leicht entprellt: Live-Segment optional verfeinern — blockiert Mic/UI nicht.
+        // Nur ohne BoxDelta (AI aus). Sonst würde der Refiner sticky Splits wieder anfassen.
         classifyTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             if Task.isCancelled { return }
@@ -632,39 +648,46 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Apple Intelligence als BoxRouter — provisional UI bleibt, Reassign ohne Wipe.
-    /// Leeres Ergebnis = Smalltalk verwerfen (kein „Wird angelegt als“).
-    private func scheduleAIBoxRouter(for input: String) {
+    /// Startet eine BoxDelta für das aktuelle 8-Wort-Fenster.
+    /// Ein laufendes Fenster wird nicht abgebrochen, nur weil weitere Wörter kommen.
+    private func scheduleBoxDelta() {
         guard SmartCapture.isAvailable else { return }
-        routeTask?.cancel()
-        routeTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 400_000_000)
+        guard let pending = commitStore.peekClosedWindow() else { return }
+        if inFlightWindow == pending.text { return }
+        if debouncedWindow == pending.text, deltaDebounce != nil { return }
+
+        deltaDebounce?.cancel()
+        debouncedWindow = pending.text
+        let snapshot = pending.text
+        deltaDebounce = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 280_000_000)
             if Task.isCancelled { return }
-            guard input == text else { return }
-            let existing = commitStore.displayCards
-            guard let routed = await SmartCapture.routeSession(input, existing: existing) else {
+            debouncedWindow = nil
+            guard let now = commitStore.peekClosedWindow(), now.text == snapshot else {
+                scheduleBoxDelta()
                 return
             }
-            if Task.isCancelled { return }
-            guard input == text else { return }
-            // Discard-all: AI sagt nur Smalltalk → Cards leeren.
-            if routed.isEmpty {
-                commitStore.applyAIRoute([])
+            launchBoxDelta(snapshot)
+        }
+    }
+
+    private func launchBoxDelta(_ window: String) {
+        if inFlightWindow == window { return }
+        inFlightWindow = window
+        deltaTask = Task { @MainActor in
+            let boxes = commitStore.committed
+            let delta = await SmartCapture.proposeBoxDelta(openBoxes: boxes, window: window)
+            if Task.isCancelled {
+                if inFlightWindow == window { inFlightWindow = nil }
+                return
+            }
+            if inFlightWindow == window { inFlightWindow = nil }
+            if let delta, commitStore.applyBoxDelta(delta) {
                 usedSmartCapture = true
-                return
-            }
-            // Nur anwenden wenn AI etwas Sinnvolles liefert (mind. so viele
-            // Absichten wie Heuristik, oder Titel/Typ-Polishing bei gleicher Zahl).
-            let before = existing
-            let changedCount = routed.count != before.count
-            let changedContent = zip(routed, before).contains { a, b in
-                a.type != b.type || a.title != b.title || a.whenLabel != b.whenLabel
-            } || routed.count != before.count
-            guard changedCount || changedContent else { return }
-            commitStore.applyAIRoute(routed)
-            usedSmartCapture = true
-            if suggestions.count == 1 {
-                applySingleDefaults()
+                if suggestions.count == 1 {
+                    applySingleDefaults()
+                }
+                scheduleBoxDelta()
             }
         }
     }
@@ -712,7 +735,7 @@ struct QuickCaptureSheet: View {
                     }
                 }
             }
-            // Nach Segment-Refine: Merge nur bei Fortsetzung; Split macht routeSession.
+            // Nach Segment-Refine, nur ohne BoxDelta: Merge bleibt die alte Hilfe.
             if !commitStore.unsureRouteIDs.isEmpty {
                 await maybeApplyBoxRoutes()
             }
@@ -735,22 +758,45 @@ struct QuickCaptureSheet: View {
         for (_, task) in smartTasks { task.cancel() }
         smartTasks.removeAll()
         classifyTask?.cancel()
-        routeTask?.cancel()
+        deltaDebounce?.cancel()
+        deltaTask?.cancel()
+        inFlightWindow = nil
+        debouncedWindow = nil
         refiningIDs.removeAll()
         speech.stop()
 
         // Live final committen (Session-Ende — kein Pause-Commit).
         commitStore.finalizeLiveForSave()
-        var items = commitStore.committed
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Heuristik-Split nur als Fallback wenn AI noch nicht mehr Boxes geliefert hat.
+        // Sticky BoxDelta-Karten bleiben. classifyAll darf sie nicht wieder zusammenziehen
+        // und ein leeres Discard nicht als Notiz auferstehen lassen.
+        if commitStore.mustKeepStickyBoxes {
+            let sticky = commitStore.committed
+            if sticky.isEmpty { return }
+            if sticky.count > 1 {
+                for item in sticky { create(item) }
+                return
+            }
+            let only = sticky[0]
+            create(CaptureSuggestion(type: typeChosenManually ? type : only.type,
+                                     title: only.title,
+                                     date: (typeChosenManually && type == .event) ? eventDate : only.date,
+                                     durationHours: (typeChosenManually && type == .event) ? eventDuration : only.durationHours,
+                                     whenLabel: typeChosenManually ? suggestedWhen : only.whenLabel,
+                                     rawSpoken: only.rawSpoken))
+            return
+        }
+
+        var items = commitStore.committed
+        // Heuristik nur als Last Resort, solange keine BoxDelta committet hat.
         let split = CaptureClassifier.classifyAll(trimmed)
         if split.count > items.count {
             items = split
         } else if items.isEmpty {
             items = split
         }
+        if items.isEmpty { return }
 
         if items.count > 1 {
             for item in items { create(item) }

@@ -2,14 +2,17 @@ import SwiftUI
 
 // MARK: - Commit-Store / Context Boxes
 //
-// Hot-Path: Splitter → schwacher BoxRouter → sticky provisional Boxes
-// AI-Path:  SmartCapture.routeSession (open/extend/split) → applyAIRoute
+// Hot-Path: ein provisorischer Entwurf nur für den noch nicht committeten
+// Schwanz. Blockiert nie auf dem Modell.
+// AI-Path: BoxDelta (genau eine Op pro 8-Wort-Fenster) → applyBoxDelta.
+// Einmal committet bleiben die Boxen sticky: späteres ingest und save
+// bauen sie nicht über partitionGrowing / classifyAll wieder zusammen.
 //
 // Jede Box = Draft mit stabiler ID + Rohtext. UI liest fertige Karten NUR
 // hier — nie aus SFSpeech `bestTranscription` (ephemer nach Pause).
 //
 // Pause/Silence committet NICHTS und löscht NICHTS.
-// AI darf Typ/Titel/Anzahl async nachziehen; sticky IDs, kein Wipe-Flicker.
+// `discard` entfernt nur Smalltalk, nie eine echte Notiz/To-Do/Termin-Box.
 
 @MainActor
 final class CaptureCommitStore: ObservableObject {
@@ -38,6 +41,36 @@ final class CaptureCommitStore: ObservableObject {
     /// Boxes, bei denen Hot-Path unsicher war (AI-Routing-Kandidat).
     private(set) var unsureRouteIDs: Set<UUID> = []
 
+    /// BoxDelta ist der Schreiber. Heuristik darf nur noch den Live-Schwanz malen.
+    private(set) var deltaRoutingEnabled = false
+    /// Boxen, die eine BoxDelta-Op festgeschrieben hat.
+    private(set) var aiBoundIDs: Set<UUID> = []
+    /// Wörter des Session-Texts, die eine angewandte Delta schon verbraucht hat.
+    private(set) var consumedWordCount = 0
+    /// Explizites Verwerfen der Session (nur Smalltalk). save() legt nichts neu an.
+    private(set) var aiDiscardedSession = false
+    /// Voller Session-Text, an dem die Wortfenster hängen. Nicht die Karten-Wahrheit.
+    private(set) var sessionText = ""
+
+    /// Save darf classifyAll nicht mehr drüberlegen, sobald eine Delta
+    /// Wörter verbraucht hat — auch wenn sie nur Smalltalk verworfen hat.
+    var mustKeepStickyBoxes: Bool {
+        deltaRoutingEnabled && (consumedWordCount > 0 || aiDiscardedSession || !aiBoundIDs.isEmpty)
+    }
+
+    func enableDeltaRouting() {
+        deltaRoutingEnabled = true
+    }
+
+    /// Nächstes 8-Wort-Fenster, das noch keine Delta bekommen hat.
+    func peekClosedWindow() -> (text: String, wordCount: Int)? {
+        guard deltaRoutingEnabled else { return nil }
+        guard let next = BoxDeltaWindow.nextClosed(in: sessionText, consumed: consumedWordCount) else {
+            return nil
+        }
+        return (next.text, next.wordCount)
+    }
+
     // MARK: Ingest
 
     /// Wachsendes Session-Transkript → Boxes via BoxRouter.
@@ -48,6 +81,11 @@ final class CaptureCommitStore: ObservableObject {
         newlyCommittedIDs = []
         let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+
+        if deltaRoutingEnabled {
+            ingestUnconsumedTail(trimmed)
+            return []
+        }
 
         let cleaned = BoxRouter.stripFiller(trimmed)
         // Gesamtes Session-Transkript = nur Grüße/Füllsel → keine Boxes zeigen.
@@ -70,12 +108,17 @@ final class CaptureCommitStore: ObservableObject {
         return newlyCommittedIDs
     }
 
-    /// Einzelne Box verwerfen (AI: discard) — Geschwister bleiben.
+    /// Einzelne Box verwerfen — nur wenn sie selbst Smalltalk ist.
+    /// Eine echte Notiz, ein To-Do oder ein Termin bleibt, auch als Geschwister.
     func discard(id: UUID) {
-        committed.removeAll { $0.id == id }
+        if let box = committed.first(where: { $0.id == id }), !Self.isChitchatBox(box) {
+            return
+        }
+        committed = committed.filter { $0.id != id }
         if live?.id == id { live = nil }
         refinedIDs.remove(id)
         unsureRouteIDs.remove(id)
+        aiBoundIDs.remove(id)
         newlyCommittedIDs.removeAll { $0 == id }
     }
 
@@ -86,12 +129,21 @@ final class CaptureCommitStore: ObservableObject {
         refinedIDs.removeAll()
         newlyCommittedIDs = []
         unsureRouteIDs.removeAll()
+        aiBoundIDs.removeAll()
+        consumedWordCount = 0
+        deltaRoutingEnabled = false
+        aiDiscardedSession = false
+        sessionText = ""
     }
 
     /// Live-Box als fertig übernehmen (Speichern / Session-Ende).
     /// Nicht bei Pause aufrufen — das wäre Silence-Commit.
     func finalizeLiveForSave() {
         guard let live else { return }
+        if deltaRoutingEnabled, BoxRouter.isClearlyIrrelevant(live.rawSpoken) {
+            self.live = nil
+            return
+        }
         if !committed.contains(where: { $0.id == live.id }) {
             committed.append(live)
             newlyCommittedIDs = [live.id]
@@ -127,6 +179,8 @@ final class CaptureCommitStore: ObservableObject {
     /// AI-Routing: Inhalt einer Box an eine andere anhängen (vorsichtig, kein Wipe).
     /// Nur aufrufen wenn AI Retarget vorschlägt — Geschwister bleiben sonst unberührt.
     func applyRetarget(from sourceID: UUID, into targetID: UUID) {
+        // Alte Merge-Hilfe. BoxDelta-Boxen nicht zusammenziehen.
+        if aiBoundIDs.contains(sourceID) || aiBoundIDs.contains(targetID) { return }
         guard sourceID != targetID,
               let sourceIdx = committed.firstIndex(where: { $0.id == sourceID }),
               let targetIdx = committed.firstIndex(where: { $0.id == targetID }) else { return }
@@ -153,11 +207,34 @@ final class CaptureCommitStore: ObservableObject {
         unsureRouteIDs.remove(targetID)
     }
 
-    /// Primärer AI-BoxRouter: Session neu zuordnen (open/extend/split/discard).
-    /// Sticky IDs aus `routed` (bereits aligned). Ersetzt provisional Cards
-    /// ohne Wipe-Flicker — gleiche IDs bleiben, neue Absichten kommen dazu.
-    /// Leeres Array = AI verwirft alles Irrelevante (Smalltalk) — bewusst.
+    /// Eine BoxDelta anwenden. Verändert nur die genannte Box bzw. öffnet eine neue.
+    /// Veraltetes Fenster (Transkript inzwischen anders) → no-op, kein Wipe.
+    /// `extend`/`retarget` ohne gültige id öffnet neu, statt an die letzte Box zu kleben.
+    @discardableResult
+    func applyBoxDelta(_ delta: BoxDelta) -> Bool {
+        deltaRoutingEnabled = true
+        let window = delta.window.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !window.isEmpty, windowIsPendingPrefix(window) else { return false }
+
+        switch delta.op {
+        case .open:
+            commitOpen(window: window, kind: delta.kind, title: delta.title)
+        case .extend, .retarget:
+            guard let targetId = delta.targetId,
+                  committed.contains(where: { $0.id == targetId }) else {
+                commitOpen(window: window, kind: delta.kind, title: delta.title)
+                return true
+            }
+            commitExtend(window: window, targetId: targetId, kind: delta.kind, title: delta.title)
+        case .discard:
+            commitDiscard(window: window, targetId: delta.targetId)
+        }
+        return true
+    }
+
+    /// Voller Session-Rewrite. Darf sticky BoxDelta-Boxen nicht wieder zusammenziehen.
     func applyAIRoute(_ routed: [CaptureSuggestion]) {
+        if mustKeepStickyBoxes { return }
         let previousIDs = Set(displayCards.map(\.id))
         committed = routed
         live = nil
@@ -169,6 +246,200 @@ final class CaptureCommitStore: ObservableObject {
         // Weggelassene IDs (discard / umverteilt) — kein Sticky-Zwang.
         refinedIDs = refinedIDs.intersection(Set(routed.map(\.id)))
         unsureRouteIDs = unsureRouteIDs.intersection(Set(routed.map(\.id)))
+    }
+
+    // MARK: Private — BoxDelta
+
+    private func ingestUnconsumedTail(_ trimmed: String) {
+        sessionText = trimmed
+        let count = BoxDeltaWindow.words(in: trimmed).count
+        if count < consumedWordCount {
+            consumedWordCount = count
+        }
+        // Keine committeten Boxen und der ganze Text ist Smalltalk → nichts zeigen.
+        // Echte sticky Boxen bleiben, auch wenn ein späteres Partial kurz irrelevant wirkt.
+        if aiBoundIDs.isEmpty && committed.isEmpty {
+            let cleaned = BoxRouter.stripFiller(trimmed)
+            if cleaned.isEmpty || BoxRouter.isClearlyIrrelevant(cleaned) {
+                live = nil
+                return
+            }
+        }
+        refreshProvisionalTail()
+    }
+
+    private func windowIsPendingPrefix(_ window: String) -> Bool {
+        let want = BoxDeltaWindow.words(in: window)
+        guard !want.isEmpty else { return false }
+        let pending = unconsumedWords()
+        guard pending.count >= want.count else { return false }
+        return Array(pending.prefix(want.count)) == want
+    }
+
+    private func unconsumedWords() -> [String] {
+        let all = BoxDeltaWindow.words(in: sessionText)
+        let start = min(max(consumedWordCount, 0), all.count)
+        return Array(all[start...])
+    }
+
+    private func unconsumedText() -> String {
+        unconsumedWords().joined(separator: " ")
+    }
+
+    private func consume(_ window: String) {
+        consumedWordCount += BoxDeltaWindow.words(in: window).count
+    }
+
+    private func commitOpen(window: String, kind: BoxDeltaKind, title: String) {
+        let id: UUID
+        if let live, !committed.contains(where: { $0.id == live.id }) {
+            id = live.id
+        } else {
+            id = UUID()
+        }
+        let box = makeBox(id: id, window: window, kind: kind, title: title, existing: nil)
+        committed = committed + [box]
+        aiBoundIDs.insert(box.id)
+        aiDiscardedSession = false
+        live = nil
+        consume(window)
+        refreshProvisionalTail()
+    }
+
+    private func commitExtend(window: String,
+                              targetId: UUID,
+                              kind: BoxDeltaKind,
+                              title: String) {
+        guard let idx = committed.firstIndex(where: { $0.id == targetId }) else {
+            commitOpen(window: window, kind: kind, title: title)
+            return
+        }
+        let updated = makeBox(id: targetId,
+                              window: window,
+                              kind: kind,
+                              title: title,
+                              existing: committed[idx])
+        var next = committed
+        next[idx] = updated
+        committed = next
+        aiBoundIDs.insert(targetId)
+        aiDiscardedSession = false
+        live = nil
+        consume(window)
+        refreshProvisionalTail()
+    }
+
+    private func commitDiscard(window: String, targetId: UUID?) {
+        consume(window)
+        live = nil
+        if let targetId,
+           let box = committed.first(where: { $0.id == targetId }),
+           Self.isChitchatBox(box) {
+            committed = committed.filter { $0.id != targetId }
+            aiBoundIDs.remove(targetId)
+            refinedIDs.remove(targetId)
+            unsureRouteIDs.remove(targetId)
+        }
+        refreshProvisionalTail()
+        let tail = unconsumedText()
+        if committed.isEmpty && (tail.isEmpty || BoxRouter.isClearlyIrrelevant(tail)) {
+            aiDiscardedSession = true
+        }
+    }
+
+    private func refreshProvisionalTail() {
+        let tail = unconsumedText().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tail.isEmpty else {
+            live = nil
+            return
+        }
+        let cleaned = BoxRouter.stripFiller(tail)
+        if cleaned.isEmpty || BoxRouter.isClearlyIrrelevant(cleaned) {
+            live = nil
+            return
+        }
+        guard let draft = CaptureClassifier.classifySegment(tail) else {
+            live = nil
+            return
+        }
+        if let existing = live, !committed.contains(where: { $0.id == existing.id }) {
+            live = CaptureSuggestion(id: existing.id,
+                                     type: draft.type,
+                                     title: draft.title,
+                                     date: draft.date,
+                                     durationHours: draft.durationHours,
+                                     whenLabel: draft.whenLabel,
+                                     rawSpoken: tail)
+        } else {
+            live = CaptureSuggestion(id: draft.id,
+                                     type: draft.type,
+                                     title: draft.title,
+                                     date: draft.date,
+                                     durationHours: draft.durationHours,
+                                     whenLabel: draft.whenLabel,
+                                     rawSpoken: tail)
+        }
+    }
+
+    private func makeBox(id: UUID,
+                         window: String,
+                         kind: BoxDeltaKind,
+                         title: String,
+                         existing: CaptureSuggestion?) -> CaptureSuggestion {
+        let combined: String
+        if let existing {
+            combined = joinRaw(existing.rawSpoken, window)
+        } else {
+            combined = window
+        }
+        let draft = CaptureClassifier.classifySegment(combined)
+        let type = kind.captureType ?? existing?.type ?? draft?.type ?? .note
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle: String
+        if !trimmedTitle.isEmpty {
+            resolvedTitle = trimmedTitle
+        } else if let existing, !existing.title.isEmpty {
+            resolvedTitle = existing.title
+        } else {
+            resolvedTitle = draft?.title ?? window
+        }
+        let date: Date?
+        if type == .event {
+            date = draft?.date ?? existing?.date
+        } else {
+            date = nil
+        }
+        let whenLabel: String
+        if type == .event {
+            whenLabel = draft?.whenLabel ?? existing?.whenLabel ?? "flexibel"
+        } else if type == .todo {
+            whenLabel = draft?.whenLabel ?? existing?.whenLabel ?? "flexibel"
+        } else {
+            whenLabel = "flexibel"
+        }
+        return CaptureSuggestion(id: id,
+                                 type: type,
+                                 title: resolvedTitle,
+                                 date: date,
+                                 durationHours: draft?.durationHours ?? existing?.durationHours ?? 1,
+                                 whenLabel: whenLabel,
+                                 rawSpoken: combined)
+    }
+
+    private func joinRaw(_ existing: String, _ window: String) -> String {
+        let base = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let add = window.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { return add }
+        if add.isEmpty { return base }
+        let baseNorm = Self.normalize(base)
+        let addNorm = Self.normalize(add)
+        if baseNorm == addNorm || baseNorm.contains(addNorm) { return base }
+        return base + " " + add
+    }
+
+    /// Nur der Rohtext zählt. Ein kurzer Titel darf eine echte Notiz/To-Do/Termin-Box nicht löschbar machen.
+    private static func isChitchatBox(_ box: CaptureSuggestion) -> Bool {
+        BoxRouter.isClearlyIrrelevant(box.rawSpoken)
     }
 
     // MARK: Private — Box-Reconcile

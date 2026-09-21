@@ -2,8 +2,8 @@ import Foundation
 
 // MARK: - Context Boxes — schwacher Hot-Path-Fallback
 //
-// Primärer Box-Router ist **Apple Intelligence** (`SmartCapture.routeSession`):
-// open vs. extend vs. split, kontinuierlich/async. Dieser Heuristik-Router
+// Primärer Box-Router ist **BoxDelta** (`SmartCapture.proposeBoxDelta`):
+// eine Op pro Wortfenster, async. Dieser Heuristik-Router
 // läuft nur sofort im Hot-Path und als Last Resort wenn AI fehlt.
 // Keine wachsenden Keyword-Kataloge (Person+Tag) — Bias bei Unsicherheit:
 // lieber neue Box / unsureOpenNew, AI reassigned sticky ohne Wipe.

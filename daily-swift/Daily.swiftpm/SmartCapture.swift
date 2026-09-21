@@ -1,15 +1,16 @@
 import Foundation
 
-// MARK: - Apple Intelligence = primärer Context-Box-Router
+// MARK: - Apple Intelligence = BoxDelta
 //
 // On-device: nichts ins Netz, kein Schlüssel. Braucht iOS 26 + AI-fähiges Gerät.
 //
-// Rolle: kontinuierlich entscheiden **neue Box vs. bestehende erweitern**
-// (und Over-Merge wieder auftrennen). Hot-Path zeigt nur provisorische
-// Heuristik-Boxes; AI reassigned async ohne Wipe.
+// Vertrag: offene Boxen (id, Typ, Kurztitel) plus das neueste 8-Wort-Fenster.
+// Genau eine Op: open, extend, retarget oder discard. Kein Umschreiben des Monologs.
+// Hot-Path zeigt nur den provisorischen Schwanz; die Delta committet async ohne Wipe.
 //
 // Fallback wenn AI fehlt (#if / @available / abgeschaltet): schwache Regeln
 // in CaptureClassifier + BoxRouter — Last Resort, keine wachsenden Cue-Listen.
+// `proposeBoxDelta` liefert dann nil.
 
 #if canImport(FoundationModels)
 import FoundationModels
@@ -28,6 +29,22 @@ struct CapturedItem {
 
     @Guide(description: "Dauer eines Termins in Minuten, 60 wenn nichts gesagt wurde, sonst 0")
     var durationMinutes: Int
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct BoxDeltaGenerable {
+    @Guide(description: "Genau eines dieser Wörter: open, extend, retarget, discard")
+    var op: String
+
+    @Guide(description: "Bei extend oder retarget die id einer offenen Box, exakt aus der Liste. Bei open oder discard leer lassen. Keine neue id erfinden.")
+    var targetId: String
+
+    @Guide(description: "Genau eines: todo, event, note, none. Bei discard immer none.")
+    var kind: String
+
+    @Guide(description: "Kurzer Titel nur für diese eine Box, in der Sprache des Fensters. Bei discard leer. Nicht den Rest des Gesprächs umschreiben.")
+    var title: String
 }
 
 @available(iOS 26.0, *)
@@ -155,6 +172,41 @@ enum SmartCapture {
             return first
         } catch {
             print("Daily: Segment-Verfeinerung fehlgeschlagen – \(error)")
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// Eine Operation für das neueste Wortfenster. `nil` = Modell nicht da oder Fehler;
+    /// der provisorische Schwanz bleibt, nichts wird gewischt.
+    /// Schreibt den Monolog nicht um und liefert keine Liste von Karten.
+    static func proposeBoxDelta(openBoxes: [CaptureSuggestion],
+                                window: String,
+                                now: Date = Date()) async -> BoxDelta? {
+        let trimmed = window.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let cappedWords = Array(BoxDeltaWindow.words(in: trimmed).prefix(BoxDeltaWindow.maximumWords))
+        guard !cappedWords.isEmpty else { return nil }
+        let capped = cappedWords.joined(separator: " ")
+
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), isAvailable else { return nil }
+        do {
+            let session = LanguageModelSession()
+            let result = try await session.respond(
+                to: boxDeltaPrompt(window: capped, openBoxes: openBoxes, now: now),
+                generating: BoxDeltaGenerable.self
+            )
+            let raw = result.content
+            return BoxDelta.fromModel(op: raw.op,
+                                      targetId: raw.targetId,
+                                      kind: raw.kind,
+                                      title: raw.title,
+                                      window: capped)
+        } catch {
+            print("Daily: BoxDelta fehlgeschlagen – \(error)")
             return nil
         }
         #else
@@ -316,7 +368,57 @@ enum SmartCapture {
 
     // MARK: Prompt
 
+    /// Genau eine Op für ein kurzes Fenster. Offene Boxen nur als id/Typ/Kurztitel.
+    private static func boxDeltaPrompt(window: String,
+                                      openBoxes: [CaptureSuggestion],
+                                      now: Date) -> String {
+        let catalog: String
+        if openBoxes.isEmpty {
+            catalog = "(keine offenen Boxen)"
+        } else {
+            catalog = openBoxes.map { box in
+                let kind: String
+                switch box.type {
+                case .todo: kind = "todo"
+                case .event: kind = "event"
+                case .note: kind = "note"
+                }
+                let title = String(box.title.prefix(80))
+                return "- id=\(box.id.uuidString) kind=\(kind) title=\(title)"
+            }.joined(separator: "\n")
+        }
+
+        return """
+        Du bist der Box-Router einer Schnellerfassung (on-device).
+        Jetzt ist \(DateFormatter.promptStamp.string(from: now)).
+
+        Du bekommst die offenen Boxen und NUR das neue Wortfenster.
+        Antworte mit genau EINER Operation. Schreibe das Gespräch nicht um
+        und liefere keine Liste von Einträgen.
+
+        op:
+        - open: neues Thema, andere Person oder anderer Tag/andere Uhrzeit. targetId leer.
+        - extend: das Fenster setzt dieselbe Box fort. targetId = id dieser Box.
+        - retarget: das Fenster gehört zu einer früheren Box, nicht automatisch zur letzten. targetId = id.
+        - discard: Smalltalk, Gruß, Füllgerede — keine Notiz, kein To-Do, kein Termin. kind=none, title leer, targetId leer.
+          discard löscht keine schon offene Box.
+
+        kind: todo | event | note | none
+        title: kurzer Titel nur für diese eine Box, sonst leer.
+        Zwei Termine (andere Person oder anderer Tag/Zeit) sind open, nie extend.
+        „noch was zum Termin …“ zur passenden früheren Box ist extend oder retarget.
+        Uhrzeit allein macht keinen Termin. Eine echte Erzählung ist note, kein discard.
+
+        Offene Boxen:
+        \(catalog)
+
+        Neues Fenster:
+        \(window)
+        """
+    }
+
     /// Context-Box-Router: open / extend / split für das gesamte Session-Transkript.
+    /// Die Schnellerfassung schreibt Karten über `proposeBoxDelta`, nicht hierüber.
     private static func routeSessionPrompt(for text: String,
                                            existing: [CaptureSuggestion],
                                            now: Date) -> String {

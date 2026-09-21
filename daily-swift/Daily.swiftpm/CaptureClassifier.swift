@@ -3,8 +3,8 @@ import Foundation
 // MARK: - Automatische Einordnung der Schnellerfassung
 //
 // Liefert **provisorische** Typen für Context-Boxes (Hot-Path-Fallback).
-// Primärer Router: Apple Intelligence (`SmartCapture.routeSession`) —
-// open / extend / split. Regeln hier nur Last Resort wenn AI fehlt.
+// Primärer Router: BoxDelta (`SmartCapture.proposeBoxDelta`) —
+// eine Op pro Fenster. Regeln hier nur Last Resort wenn AI fehlt.
 // Keine harten Gesetze wie „Uhrzeit ⇒ immer Termin“.
 //
 // Hot-Path ohne KI-Wartezeit. AI reassigned Boxes async (sticky, kein Wipe).

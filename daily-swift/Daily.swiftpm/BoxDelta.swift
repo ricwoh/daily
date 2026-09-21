@@ -1,0 +1,124 @@
+import Foundation
+
+// MARK: - BoxDelta
+//
+// Vertrag fürs On-Device-Modell: offene Boxen (stabile id, Typ, Kurztitel)
+// plus nur das neueste Wortfenster. Genau eine Operation. Nie den Monolog
+// umschreiben.
+//
+// Fenster: 8 Wörter (innerhalb des Budgets 8–12). Eine Operation kann zwei
+// Absichten nicht ausdrücken — 12 Wörter würden im Goldsatz „Saskia … Tobi“
+// die zweite Person schon ins erste Fenster ziehen.
+
+enum BoxDeltaOp: String, Equatable {
+    case open
+    case extend
+    case retarget
+    case discard
+
+    static func parse(_ raw: String) -> BoxDeltaOp? {
+        let k = normalized(raw)
+        switch k {
+        case "open", "neu", "neue", "split":
+            return .open
+        case "extend", "erweitern", "erweitere":
+            return .extend
+        case "retarget":
+            return .retarget
+        case "discard", "verwerfen", "ignore", "ignorieren":
+            return .discard
+        default:
+            if k.hasPrefix("open") || k.hasPrefix("neu") { return .open }
+            if k.hasPrefix("extend") || k.hasPrefix("erweit") { return .extend }
+            if k.hasPrefix("retarget") { return .retarget }
+            if k.hasPrefix("discard") || k.hasPrefix("verwerf") || k.hasPrefix("ignor") {
+                return .discard
+            }
+            return nil
+        }
+    }
+
+    private static func normalized(_ raw: String) -> String {
+        raw.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .punctuationCharacters)
+    }
+}
+
+enum BoxDeltaKind: String, Equatable {
+    case todo
+    case event
+    case note
+    case none
+
+    var captureType: CaptureType? {
+        switch self {
+        case .todo: return .todo
+        case .event: return .event
+        case .note: return .note
+        case .none: return nil
+        }
+    }
+
+    static func parse(_ raw: String) -> BoxDeltaKind? {
+        let k = raw.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .punctuationCharacters)
+        if k.isEmpty || k == "none" { return .none }
+        if k.hasPrefix("todo") || k.hasPrefix("aufgabe") || k.hasPrefix("task") { return .todo }
+        if k.hasPrefix("event") || k.hasPrefix("termin") { return .event }
+        if k.hasPrefix("note") || k.hasPrefix("notiz") { return .note }
+        if k.hasPrefix("none") || k.hasPrefix("verwerf") || k.hasPrefix("discard") { return .none }
+        return nil
+    }
+}
+
+struct BoxDelta: Equatable {
+    var op: BoxDeltaOp
+    /// Pflicht bei `extend` und `retarget`. Leer bei `open` und `discard`.
+    var targetId: UUID?
+    var kind: BoxDeltaKind
+    /// Kurztitel nur für diese eine Box. Leer bei `discard`.
+    var title: String
+    /// Das Wortfenster, auf das sich die Operation bezieht. Nicht das Transkript.
+    var window: String
+
+    /// Modell-Felder → Delta. `nil`, wenn `op` keine der vier Operationen ist.
+    static func fromModel(op: String,
+                          targetId: String,
+                          kind: String,
+                          title: String,
+                          window: String) -> BoxDelta? {
+        guard let parsedOp = BoxDeltaOp.parse(op) else { return nil }
+        let parsedKind = BoxDeltaKind.parse(kind) ?? .none
+        let trimmedID = targetId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = UUID(uuidString: trimmedID)
+        return BoxDelta(op: parsedOp,
+                        targetId: id,
+                        kind: parsedKind,
+                        title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                        window: window)
+    }
+}
+
+enum BoxDeltaWindow {
+    static let closedWordCount = 8
+    static let maximumWords = 12
+
+    static func words(in text: String) -> [String] {
+        text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    }
+
+    /// Nächstes abgeschlossenes Fenster: genau 8 neue Wörter, nie mehr als 12.
+    /// Weniger als 8 bleibt provisorisch (kein Silence-Commit).
+    static func nextClosed(in text: String,
+                           consumed: Int) -> (text: String, wordCount: Int, consumedAfter: Int)? {
+        let all = words(in: text)
+        let start = min(max(consumed, 0), all.count)
+        let pending = all.count - start
+        guard pending >= closedWordCount else { return nil }
+        let take = min(closedWordCount, maximumWords)
+        let slice = all[start..<(start + take)]
+        return (slice.joined(separator: " "), take, start + take)
+    }
+}
