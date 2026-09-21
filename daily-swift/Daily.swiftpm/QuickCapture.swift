@@ -648,11 +648,12 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Startet eine BoxDelta für das aktuelle 8-Wort-Fenster.
+    /// Startet eine BoxDelta für das aktuelle Fenster.
     /// Ein laufendes Fenster wird nicht abgebrochen, nur weil weitere Wörter kommen.
+    /// Der Commit-Store wird hier nicht geleert — propose sieht die schon offenen Boxen.
     private func scheduleBoxDelta() {
         guard SmartCapture.isAvailable else { return }
-        guard let pending = commitStore.peekClosedWindow() else { return }
+        guard let pending = commitStore.peekDeltaWindow() else { return }
         if inFlightWindow == pending.text { return }
         if debouncedWindow == pending.text, deltaDebounce != nil { return }
 
@@ -663,7 +664,7 @@ struct QuickCaptureSheet: View {
             try? await Task.sleep(nanoseconds: 280_000_000)
             if Task.isCancelled { return }
             debouncedWindow = nil
-            guard let now = commitStore.peekClosedWindow(), now.text == snapshot else {
+            guard let now = commitStore.peekDeltaWindow(), now.text == snapshot else {
                 scheduleBoxDelta()
                 return
             }
@@ -675,6 +676,7 @@ struct QuickCaptureSheet: View {
         if inFlightWindow == window { return }
         inFlightWindow = window
         deltaTask = Task { @MainActor in
+            // Snapshot der offenen Boxen. Kein reset vor oder nach dem Call.
             let boxes = commitStore.committed
             let delta = await SmartCapture.proposeBoxDelta(openBoxes: boxes, window: window)
             if Task.isCancelled {
@@ -687,6 +689,8 @@ struct QuickCaptureSheet: View {
                 if suggestions.count == 1 {
                     applySingleDefaults()
                 }
+                scheduleBoxDelta()
+            } else if let next = commitStore.peekDeltaWindow(), next.text != window {
                 scheduleBoxDelta()
             }
         }
@@ -884,7 +888,7 @@ struct CapturePreviewRow: View {
     private var detail: String {
         switch type {
         case .event:
-            guard let date else { return "Termin" }
+            guard let date else { return "ohne Uhrzeit" }
             return "\(Self.dateLabel(date)) · \(durationHours) h"
         case .todo:  return whenLabel
         case .note:  return "wird in den Notizen abgelegt"

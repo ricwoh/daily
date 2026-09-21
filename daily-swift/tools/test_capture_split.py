@@ -11,6 +11,7 @@ Primärer Box-Router in der App: BoxDelta (`proposeBoxDelta`), eine Op pro
      Saskia+Tobi → zweite Op ist open; Rosen/Zimmer nicht an den Dienst;
      Gruß → discard; Folge zum selben Termin → extend oder retarget.
      Danach kleben die Boxen: ingest/save ziehen sie nicht wieder zusammen.
+     Kind-Titel („Termin“) ersetzen keine Box; discard löscht keinen echten Termin.
 """
 from __future__ import annotations
 
@@ -918,6 +919,44 @@ def delta_words(text: str) -> list[str]:
     return text.split()
 
 
+BARE_KIND_TITLES = {
+    "termin", "termine", "to-do", "todo", "to do",
+    "notiz", "notizen", "aufgabe", "aufgaben",
+    "event", "note", "notes", "task", "none", "verwerfen",
+}
+
+
+def bare_kind_title(raw: str) -> bool:
+    return raw.strip().lower().strip(".,!?;:\"'„“") in BARE_KIND_TITLES
+
+
+def usable_title(raw: str) -> str | None:
+    trimmed = raw.strip()
+    if not trimmed or bare_kind_title(trimmed):
+        return None
+    return trimmed
+
+
+def same_words(a: str, b: str) -> bool:
+    def norm(s: str) -> str:
+        return " ".join(ch.lower() if ch.isalnum() else " " for ch in s).split()
+
+    left, right = norm(a), norm(b)
+    return bool(left) and left == right
+
+
+def resolved_title(model_title: str, window: str, existing: str | None) -> str:
+    """Mirror CaptureCommitStore.resolvedBoxTitle without the classifier draft."""
+    usable = usable_title(model_title)
+    if usable and (existing is None or not same_words(usable, window)):
+        return usable
+    if existing and usable_title(existing):
+        return existing
+    if usable_title(window):
+        return window.strip()
+    return window.strip()
+
+
 def next_closed_window(text: str, consumed: int) -> tuple[str, int] | None:
     """Mirror BoxDeltaWindow.nextClosed — exactly 8 words, never above 12."""
     all_words = delta_words(text)
@@ -965,7 +1004,12 @@ class DeltaStore:
     def _is_prefix(self, window: str) -> bool:
         want = delta_words(window)
         pending = self._pending()
-        return bool(want) and pending[:len(want)] == want
+        if not want or pending[:len(want)] != want:
+            return False
+        # Short tail only while those exact words are still pending.
+        if len(want) < DELTA_CLOSED and len(pending) != len(want):
+            return False
+        return True
 
     def apply(self, delta: Delta) -> bool:
         self.delta_on = True
@@ -985,13 +1029,15 @@ class DeltaStore:
         return True
 
     def _open(self, delta: Delta) -> None:
-        if self.live and all(b.id != self.live.id for b in self.committed):
+        kept = list(self.committed)
+        if self.live and all(b.id != self.live.id for b in kept):
             box_id = self.live.id
         else:
             box_id = str(uuid.uuid4())
         kind = delta.kind if delta.kind != "none" else "note"
-        title = delta.title or delta.window
-        self.committed.append(DeltaBox(box_id, kind, title, delta.window))
+        title = resolved_title(delta.title, delta.window, None)
+        # Append. A later open never replaces a box already committed.
+        self.committed = kept + [DeltaBox(box_id, kind, title, delta.window)]
         self.bound.add(box_id)
         self.discarded_session = False
         self.live = None
@@ -1004,7 +1050,7 @@ class DeltaStore:
                 continue
             raw = box.raw if delta.window in box.raw else f"{box.raw} {delta.window}".strip()
             kind = box.kind if delta.kind == "none" else delta.kind
-            title = delta.title or box.title
+            title = resolved_title(delta.title, delta.window, box.title)
             self.committed[index] = DeltaBox(box.id, kind, title, raw)
             self.bound.add(box.id)
             break
@@ -1257,6 +1303,130 @@ def run_box_delta_checks() -> tuple[int, int]:
     before = [(box.id, box.raw) for box in stale.committed]
     accepted = stale.apply(Delta("discard", None, "none", "", "völlig anderer text ohne prefix"))
     expect(accepted is False and [(box.id, box.raw) for box in stale.committed] == before, "stale delta is a no-op")
+
+    # Rico on device: greeting, Saskia 11:00, school-out, Elias 14:00, bis 17:00.
+    # 8-word stride splits the name off the first clock, so Saskia is open+extend
+    # and the 12:30 school-out is its own open. The 7-word tail is an extend.
+    rico = (
+        "Hallo was geht ab hier Rico hier Um elf Um 11:00 Uhr bin ich morgen mit "
+        "Saskia im Dienst Schule hab ich aus um 12:30 Uhr das heißt dann geh ich mit "
+        "Elias morgen um 14:00 Uhr in den Dienst Für ja bis 17:00 Uhr gehen wir"
+    )
+    rico_store = DeltaStore()
+    rico_store.enable()
+    rico_store.ingest(rico)
+    rico_ops = _apply_closed(rico_store, [
+        ("discard", None, "none", ""),
+        ("open", None, "event", "11:00 Uhr morgen"),
+        ("extend", "0", "event", "Saskia im Dienst"),
+        ("open", None, "note", "12:30 Uhr"),
+        ("open", None, "event", "Elias morgen 14:00"),
+    ])
+    expect(
+        rico_ops == ["discard", "open", "extend", "open", "open"],
+        "rico op sequence",
+        str(rico_ops),
+    )
+    tail = " ".join(rico_store._pending())
+    expect("17:00" in tail and "Elias" not in tail, "17:00 is the unconsumed tail", tail)
+    elias_id = rico_store.committed[-1].id
+    saskia_id = rico_store.committed[0].id
+    school_id = rico_store.committed[1].id
+    extended = rico_store.apply(Delta("extend", elias_id, "event", "Termin", tail))
+    expect(extended is True, "17:00 extend accepted")
+    by_id = {box.id: box for box in rico_store.committed}
+    expect(
+        saskia_id in by_id and school_id in by_id and elias_id in by_id,
+        "saskia, school and elias still exist",
+        str([box.title for box in rico_store.committed]),
+    )
+    saskia_box = by_id[saskia_id]
+    school = by_id[school_id]
+    elias = by_id[elias_id]
+    expect(
+        "11:00" in saskia_box.raw and "Saskia" in saskia_box.raw and saskia_box.title == "Saskia im Dienst",
+        "saskia keeps name and 11:00",
+        saskia_box.raw,
+    )
+    expect(
+        "12:30" in school.raw and school.id != saskia_box.id,
+        "school-out is its own box",
+        school.raw,
+    )
+    expect(
+        "Elias" in elias.raw and "14:00" in elias.raw and "17:00" in elias.raw,
+        "elias extended through 17:00",
+        elias.raw,
+    )
+    expect(
+        elias.title == "Elias morgen 14:00" and not bare_kind_title(elias.title),
+        "bis-17:00 kind title does not replace elias",
+        elias.title,
+    )
+    expect(
+        all(not bare_kind_title(box.title) for box in rico_store.committed),
+        "no bare kind titles",
+    )
+    sticky_ids = [box.id for box in rico_store.committed]
+    rico_store.ingest(rico)
+    expect(
+        [box.id for box in rico_store.committed] == sticky_ids,
+        "later ingest does not reset rico boxes",
+    )
+
+    # A later open titled only „Termin“ must not replace the first appointment.
+    junk = DeltaStore()
+    junk.enable()
+    junk.ingest(saskia)
+    junk_ops = _apply_closed(junk, [
+        ("open", None, "event", "Dienst mit Saskia"),
+        ("open", None, "event", "Termin"),
+    ])
+    expect(junk_ops == ["open", "open"], "junk title is still an open", str(junk_ops))
+    expect(len(junk.committed) == 2, "junk open does not drop the first box", str(len(junk.committed)))
+    expect(junk.committed[0].title == "Dienst mit Saskia", "first title kept", junk.committed[0].title)
+    expect(
+        junk.committed[1].title != "Termin" and "Tobi" in junk.committed[1].title,
+        "kind label falls back to the spoken window",
+        junk.committed[1].title,
+    )
+
+    # discard aimed at a real appointment consumes the window and leaves the box.
+    attack = DeltaStore()
+    attack.enable()
+    attack.ingest(rico)
+    attack_ops = _apply_closed(attack, [
+        ("discard", None, "none", ""),
+        ("open", None, "event", "11:00 Uhr morgen"),
+        ("extend", "0", "event", "Saskia im Dienst"),
+        ("discard", "0", "none", ""),
+        ("open", None, "event", "Elias morgen 14:00"),
+    ])
+    expect(
+        attack_ops == ["discard", "open", "extend", "discard", "open"],
+        "discard after saskia",
+        str(attack_ops),
+    )
+    expect(
+        any("Saskia" in box.raw and "11:00" in box.raw for box in attack.committed)
+        and any("Elias" in box.raw for box in attack.committed),
+        "discard does not drop the committed saskia box",
+        str([(box.title, box.raw) for box in attack.committed]),
+    )
+
+    # Empty extend title must not wipe the appointment title.
+    wiped = DeltaStore()
+    wiped.enable()
+    wiped.ingest(follow)
+    _apply_closed(wiped, [
+        ("open", None, "event", "Arzttermin"),
+        ("extend", "0", "event", ""),
+    ])
+    expect(
+        len(wiped.committed) == 1 and wiped.committed[0].title == "Arzttermin",
+        "empty extend title keeps the appointment",
+        wiped.committed[0].title if wiped.committed else "",
+    )
 
     return failed, checks
 

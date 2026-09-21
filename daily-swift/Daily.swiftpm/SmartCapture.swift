@@ -34,16 +34,16 @@ struct CapturedItem {
 @available(iOS 26.0, *)
 @Generable
 struct BoxDeltaGenerable {
-    @Guide(description: "Genau eines dieser Wörter: open, extend, retarget, discard")
+    @Guide(description: "Genau eines: open, extend, retarget, discard. open hängt eine weitere Box an und ersetzt keine bestehende. discard nur für Smalltalk ohne Termininhalt; discard löscht keine schon offene Box.")
     var op: String
 
-    @Guide(description: "Bei extend oder retarget die id einer offenen Box, exakt aus der Liste. Bei open oder discard leer lassen. Keine neue id erfinden.")
+    @Guide(description: "Bei extend oder retarget die id einer offenen Box, exakt aus der Liste. Bei open oder discard immer leer. Keine neue id erfinden.")
     var targetId: String
 
-    @Guide(description: "Genau eines: todo, event, note, none. Bei discard immer none.")
+    @Guide(description: "Genau eines: todo, event, note, none. Bei discard immer none. Das Kind-Wort ist kein Titel.")
     var kind: String
 
-    @Guide(description: "Kurzer Titel nur für diese eine Box, in der Sprache des Fensters. Bei discard leer. Nicht den Rest des Gesprächs umschreiben.")
+    @Guide(description: "Kurzer Titel aus Wörtern dieses Fensters: Person, Ort oder Tätigkeit. Pflicht bei open, extend und retarget. Niemals nur Termin, To-Do, Notiz, event, todo oder note. Bei discard leer.")
     var title: String
 }
 
@@ -384,7 +384,8 @@ enum SmartCapture {
                 case .note: kind = "note"
                 }
                 let title = String(box.title.prefix(80))
-                return "- id=\(box.id.uuidString) kind=\(kind) title=\(title)"
+                let spoken = String(box.rawSpoken.prefix(80))
+                return "- id=\(box.id.uuidString) kind=\(kind) title=\(title) spoken=\(spoken)"
             }.joined(separator: "\n")
         }
 
@@ -394,20 +395,36 @@ enum SmartCapture {
 
         Du bekommst die offenen Boxen und NUR das neue Wortfenster.
         Antworte mit genau EINER Operation. Schreibe das Gespräch nicht um
-        und liefere keine Liste von Einträgen.
+        und liefere keine Liste von Einträgen. Die offenen Boxen bleiben stehen.
 
         op:
         - open: neues Thema, andere Person oder anderer Tag/andere Uhrzeit. targetId leer.
+          Hängt eine zusätzliche Box an. Ersetzt und löscht keine bestehende.
         - extend: das Fenster setzt dieselbe Box fort. targetId = id dieser Box.
+          Dazu gehört: der Name oder Ort zur eben genannten Uhrzeit, und „bis <Uhrzeit>“ als Ende dieses Termins.
         - retarget: das Fenster gehört zu einer früheren Box, nicht automatisch zur letzten. targetId = id.
-        - discard: Smalltalk, Gruß, Füllgerede — keine Notiz, kein To-Do, kein Termin. kind=none, title leer, targetId leer.
-          discard löscht keine schon offene Box.
+        - discard: nur Gruß, Smalltalk oder Füllgerede ohne Person, Uhrzeit oder Pflicht.
+          kind=none, title leer, targetId leer.
+          discard löscht keine schon offene Box. Ein committed Termin bleibt.
 
         kind: todo | event | note | none
-        title: kurzer Titel nur für diese eine Box, sonst leer.
+        title: kurzer Titel aus Wörtern DIESES Fensters (Person, Ort, Tätigkeit).
+          Pflicht bei open, extend und retarget. Leer nur bei discard.
+          Verboten als ganzer Titel: Termin, To-Do, Notiz, event, todo, note.
         Zwei Termine (andere Person oder anderer Tag/Zeit) sind open, nie extend.
+        „Schule aus“ oder eine andere Pflicht neben einem Dienst ist eine eigene Box (open).
+          Sie löscht den Dienst nicht.
+        „bis <Uhrzeit>“ nach einem Termin ist extend dieser id — keine neue Karte und nicht die einzige Karte.
         „noch was zum Termin …“ zur passenden früheren Box ist extend oder retarget.
         Uhrzeit allein macht keinen Termin. Eine echte Erzählung ist note, kein discard.
+        Ein Fragment mit Uhrzeit oder Namen ist kein discard.
+
+        Beispiel:
+        „Hallo was geht ab“ → discard.
+        „um 11:00 Uhr morgen mit Saskia im Dienst“ → open, event, title „Dienst mit Saskia“.
+        „Schule hab ich aus um 12:30“ → open, note oder event; die Saskia-Box bleibt.
+        „mit Elias morgen um 14:00 im Dienst“ → open, event, title „Dienst mit Elias“.
+        „bis 17:00 Uhr“ → extend der Elias-id.
 
         Offene Boxen:
         \(catalog)

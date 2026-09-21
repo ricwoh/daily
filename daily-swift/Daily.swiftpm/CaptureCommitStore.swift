@@ -71,6 +71,17 @@ final class CaptureCommitStore: ObservableObject {
         return (next.text, next.wordCount)
     }
 
+    /// 8-Wort-Fenster, oder — wenn schon etwas committed ist — der kürzere Rest,
+    /// damit „bis 17:00“ noch ein Delta bekommt. Der Hot-Path wartet darauf nicht.
+    func peekDeltaWindow() -> (text: String, wordCount: Int)? {
+        if let closed = peekClosedWindow() { return closed }
+        guard deltaRoutingEnabled, consumedWordCount > 0,
+              let tail = BoxDeltaWindow.pendingTail(in: sessionText, consumed: consumedWordCount) else {
+            return nil
+        }
+        return (tail.text, tail.wordCount)
+    }
+
     // MARK: Ingest
 
     /// Wachsendes Session-Transkript → Boxes via BoxRouter.
@@ -207,15 +218,18 @@ final class CaptureCommitStore: ObservableObject {
         unsureRouteIDs.remove(targetID)
     }
 
-    /// Eine BoxDelta anwenden. Verändert nur die genannte Box bzw. öffnet eine neue.
+    /// Eine BoxDelta anwenden. `open` hängt an, ersetzt nie die Liste.
     /// Veraltetes Fenster (Transkript inzwischen anders) → no-op, kein Wipe.
     /// `extend`/`retarget` ohne gültige id öffnet neu, statt an die letzte Box zu kleben.
+    /// Leerer oder Kind-Titel („Termin“) schreibt eine bestehende Karte nicht um.
+    /// `discard` entfernt höchstens eine Smalltalk-Box, nie einen echten Termin.
     @discardableResult
     func applyBoxDelta(_ delta: BoxDelta) -> Bool {
         deltaRoutingEnabled = true
         let window = delta.window.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !window.isEmpty, windowIsPendingPrefix(window) else { return false }
 
+        let before = committed
         switch delta.op {
         case .open:
             commitOpen(window: window, kind: delta.kind, title: delta.title)
@@ -223,12 +237,15 @@ final class CaptureCommitStore: ObservableObject {
             guard let targetId = delta.targetId,
                   committed.contains(where: { $0.id == targetId }) else {
                 commitOpen(window: window, kind: delta.kind, title: delta.title)
+                restoreCommittedBoxes(before, allowingRemovalOf: nil)
                 return true
             }
             commitExtend(window: window, targetId: targetId, kind: delta.kind, title: delta.title)
         case .discard:
             commitDiscard(window: window, targetId: delta.targetId)
         }
+        let removable = delta.op == .discard ? delta.targetId : nil
+        restoreCommittedBoxes(before, allowingRemovalOf: removable)
         return true
     }
 
@@ -273,7 +290,13 @@ final class CaptureCommitStore: ObservableObject {
         guard !want.isEmpty else { return false }
         let pending = unconsumedWords()
         guard pending.count >= want.count else { return false }
-        return Array(pending.prefix(want.count)) == want
+        guard Array(pending.prefix(want.count)) == want else { return false }
+        // Kurzer Rest gilt nur, solange exakt diese Wörter noch ausstehen.
+        // Wächst der Schwanz während des Modell-Calls, nicht committen.
+        if want.count < BoxDeltaWindow.closedWordCount, pending.count != want.count {
+            return false
+        }
+        return true
     }
 
     private func unconsumedWords() -> [String] {
@@ -291,14 +314,17 @@ final class CaptureCommitStore: ObservableObject {
     }
 
     private func commitOpen(window: String, kind: BoxDeltaKind, title: String) {
+        let kept = committed
         let id: UUID
-        if let live, !committed.contains(where: { $0.id == live.id }) {
+        if let live, !kept.contains(where: { $0.id == live.id }) {
             id = live.id
         } else {
             id = UUID()
         }
         let box = makeBox(id: id, window: window, kind: kind, title: title, existing: nil)
-        committed = committed + [box]
+        // Anhängen. Eine spätere open ersetzt keine schon committete Box,
+        // auch nicht wenn ihr Titel nur „Termin“ ist.
+        committed = kept + [box]
         aiBoundIDs.insert(box.id)
         aiDiscardedSession = false
         live = nil
@@ -330,21 +356,39 @@ final class CaptureCommitStore: ObservableObject {
     }
 
     private func commitDiscard(window: String, targetId: UUID?) {
+        let kept = committed
         consume(window)
         live = nil
+        // Nur die genannte Box, und nur wenn sie selbst Smalltalk ist.
+        // Ein discard auf einen echten Termin lässt ihn stehen.
         if let targetId,
-           let box = committed.first(where: { $0.id == targetId }),
+           let box = kept.first(where: { $0.id == targetId }),
            Self.isChitchatBox(box) {
-            committed = committed.filter { $0.id != targetId }
+            committed = kept.filter { $0.id != targetId }
             aiBoundIDs.remove(targetId)
             refinedIDs.remove(targetId)
             unsureRouteIDs.remove(targetId)
+        } else {
+            committed = kept
         }
         refreshProvisionalTail()
         let tail = unconsumedText()
         if committed.isEmpty && (tail.isEmpty || BoxRouter.isClearlyIrrelevant(tail)) {
             aiDiscardedSession = true
         }
+    }
+
+    /// Sicherheitsnetz: open/extend/retarget dürfen keine Id verlieren.
+    /// discard darf nur die eine Smalltalk-Box entfernen.
+    private func restoreCommittedBoxes(_ before: [CaptureSuggestion], allowingRemovalOf target: UUID?) {
+        let now = Set(committed.map(\.id))
+        let missing = before.filter { box in
+            guard !now.contains(box.id) else { return false }
+            if let target, box.id == target, Self.isChitchatBox(box) { return false }
+            return true
+        }
+        guard !missing.isEmpty else { return }
+        committed = missing + committed
     }
 
     private func refreshProvisionalTail() {
@@ -394,27 +438,23 @@ final class CaptureCommitStore: ObservableObject {
         }
         let draft = CaptureClassifier.classifySegment(combined)
         let type = kind.captureType ?? existing?.type ?? draft?.type ?? .note
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTitle: String
-        if !trimmedTitle.isEmpty {
-            resolvedTitle = trimmedTitle
-        } else if let existing, !existing.title.isEmpty {
-            resolvedTitle = existing.title
-        } else {
-            resolvedTitle = draft?.title ?? window
-        }
+        let resolvedTitle = resolvedBoxTitle(modelTitle: title, window: window, existing: existing, draft: draft)
+        // Eine Folge-Uhrzeit („bis 17:00“) darf den Start der bestehenden Box nicht überschreiben.
         let date: Date?
-        if type == .event {
-            date = draft?.date ?? existing?.date
-        } else {
-            date = nil
-        }
         let whenLabel: String
         if type == .event {
-            whenLabel = draft?.whenLabel ?? existing?.whenLabel ?? "flexibel"
+            if let existing, existing.date != nil {
+                date = existing.date
+                whenLabel = existing.whenLabel
+            } else {
+                date = draft?.date ?? existing?.date
+                whenLabel = draft?.whenLabel ?? existing?.whenLabel ?? "flexibel"
+            }
         } else if type == .todo {
+            date = nil
             whenLabel = draft?.whenLabel ?? existing?.whenLabel ?? "flexibel"
         } else {
+            date = nil
             whenLabel = "flexibel"
         }
         return CaptureSuggestion(id: id,
@@ -424,6 +464,35 @@ final class CaptureCommitStore: ObservableObject {
                                  durationHours: draft?.durationHours ?? existing?.durationHours ?? 1,
                                  whenLabel: whenLabel,
                                  rawSpoken: combined)
+    }
+
+    /// Titel aus dem Fenster. „Termin“ / „To-Do“ / „Notiz“ allein ist kein Titel
+    /// und ersetzt bei extend die schon gesprochene Überschrift nicht.
+    private func resolvedBoxTitle(modelTitle: String,
+                                  window: String,
+                                  existing: CaptureSuggestion?,
+                                  draft: CaptureSuggestion?) -> String {
+        let spoken = window.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let usable = BoxDelta.usableTitle(modelTitle),
+           existing == nil || !Self.sameWords(usable, spoken) {
+            return usable
+        }
+        if let existing, let kept = BoxDelta.usableTitle(existing.title) {
+            return kept
+        }
+        if let spokenTitle = BoxDelta.usableTitle(spoken) {
+            return spokenTitle
+        }
+        if let draft, let draftTitle = BoxDelta.usableTitle(draft.title) {
+            return draftTitle
+        }
+        return spoken
+    }
+
+    private static func sameWords(_ a: String, _ b: String) -> Bool {
+        let left = normalize(a)
+        let right = normalize(b)
+        return !left.isEmpty && left == right
     }
 
     private func joinRaw(_ existing: String, _ window: String) -> String {

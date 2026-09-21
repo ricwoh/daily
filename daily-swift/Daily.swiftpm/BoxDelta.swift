@@ -99,6 +99,28 @@ struct BoxDelta: Equatable {
                         title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                         window: window)
     }
+
+    /// Bloßes Kind-Wort. Kein Titel — sonst wird die Karte zu „Termin“ / „To-Do“ / „Notiz“.
+    static func isBareKindTitle(_ raw: String) -> Bool {
+        let k = raw.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .punctuationCharacters)
+        switch k {
+        case "termin", "termine", "to-do", "todo", "to do",
+             "notiz", "notizen", "aufgabe", "aufgaben",
+             "event", "note", "notes", "task", "none", "verwerfen":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Modell-Titel, wenn er etwas anderes ist als das Kind-Label. Sonst nil.
+    static func usableTitle(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isBareKindTitle(trimmed) else { return nil }
+        return trimmed
+    }
 }
 
 enum BoxDeltaWindow {
@@ -120,5 +142,17 @@ enum BoxDeltaWindow {
         let take = min(closedWordCount, maximumWords)
         let slice = all[start..<(start + take)]
         return (slice.joined(separator: " "), take, start + take)
+    }
+
+    /// Rest unter 8 Wörtern. Kein Silence-Cut: der Hot-Path zeigt ihn sofort,
+    /// ein async Delta darf ihn danach an eine bestehende Box hängen
+    /// („bis 17:00“), sobald er nicht mehr wächst.
+    static func pendingTail(in text: String,
+                            consumed: Int) -> (text: String, wordCount: Int, consumedAfter: Int)? {
+        let all = words(in: text)
+        let start = min(max(consumed, 0), all.count)
+        let pending = all.count - start
+        guard pending > 0, pending < closedWordCount else { return nil }
+        return (all[start...].joined(separator: " "), pending, all.count)
     }
 }
