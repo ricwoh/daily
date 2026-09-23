@@ -7,8 +7,9 @@ import UIKit
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 //
 // Architektur: provisorischer Schwanz sofort, BoxDelta async (eine Op pro Fenster).
-// Tippen und Diktat teilen sich ein Transkript (`text`). Fokus stoppt das Mikrofon nicht.
-// Ein Tipp ins Textfeld macht es zum First Responder — die iOS-Tastatur kommt hoch.
+// Tippen und Diktat teilen sich ein Transkript (`text`).
+// Ein Tipp ins Feld pausiert Engine und Aufnahme-Session, ohne den Text zu löschen,
+// und macht das Feld danach zum First Responder — erst dann kommt die Systemtastatur.
 // Das Mikrofon ist ein Schalter unter dem Sheet, nicht eine Zeile im Text.
 // Committete Boxen bleiben sticky. Pause steuert keine Grenze.
 // Pause steuert NICHTS: kein Silence-Timer, kein Segment-Commit, kein Clear.
@@ -38,7 +39,9 @@ final class SpeechManager: ObservableObject {
     /// Vom Audio-Tap und MainActor gemeinsam genutzt — append ist thread-sicher seitens SFSpeech.
     private let requestBox = SpeechRequestBox()
     private var task: SFSpeechRecognitionTask?
-    private let engine = AVAudioEngine()
+    /// `var`, weil die Engine nach dem Stopp ersetzt wird. Der Input-Node
+    /// hält sonst die Aufnahme-Route, auch wenn `stop()` schon gelaufen ist.
+    private var engine = AVAudioEngine()
     private var hasInputTap = false
     private var wantsRecording = false
     /// Nächster `beginRecording` behält `finalizedPrefix` (getippter Text).
@@ -113,7 +116,7 @@ final class SpeechManager: ObservableObject {
     }
 
     private func ensureMicrophoneAuthorization(startAfterAuthorization: Bool) {
-        switch AVAudioSession.sharedInstance().recordPermission {
+        switch AVAudioApplication.shared.recordPermission {
         case .granted:
             micAuthorized = true
             errorMessage = nil
@@ -158,8 +161,10 @@ final class SpeechManager: ObservableObject {
             return
         }
 
-        tearDownRecognition(cancelTask: true, stopEngine: true)
+        // Vor dem Cancel hochzählen: ein synchroner Abbruch-Callback darf
+        // nicht als Fehler landen und den Text nicht anfassen.
         recognitionGeneration += 1
+        tearDownRecognition(cancelTask: true, stopEngine: true)
         let keepTranscript = preserveTranscriptOnStart
         preserveTranscriptOnStart = false
         if keepTranscript {
@@ -178,8 +183,8 @@ final class SpeechManager: ObservableObject {
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
-            // `.record` unterdrückt auf dem iPad die Software-Tastatur.
-            // playAndRecord plus Systemtöne während der Aufnahme lässt sie zu.
+            // Messung bleibt fürs Diktat. Diese Route zeigt auf dem iPad keine
+            // Systemtastatur — Fokus legt sie in `pauseForTextInput` ab.
             do {
                 try audioSession.setCategory(.playAndRecord,
                                              mode: .measurement,
@@ -360,6 +365,7 @@ final class SpeechManager: ObservableObject {
         if combined.isEmpty, !transcript.isEmpty {
             return
         }
+        if transcript == combined { return }
         transcript = combined
     }
 
@@ -402,13 +408,17 @@ final class SpeechManager: ObservableObject {
         task = nil
 
         if stopEngine {
-            if engine.isRunning {
-                engine.stop()
-            }
+            // Tap zuerst weg, dann stoppen. Danach die Engine verwerfen:
+            // `stop()` allein lässt den Input-Node die Aufnahme-Route halten.
             if hasInputTap {
                 engine.inputNode.removeTap(onBus: 0)
                 hasInputTap = false
             }
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.reset()
+            engine = AVAudioEngine()
         }
     }
 
@@ -440,16 +450,47 @@ final class SpeechManager: ObservableObject {
         }
     }
 
+    /// true, solange Engine, Wunsch zur Aufnahme oder eine Record-Kategorie
+    /// die Systemtastatur auf dem iPad blockieren.
+    private var holdsRecordingRoute: Bool {
+        if engine.isRunning || hasInputTap || isRecording || wantsRecording { return true }
+        let category = AVAudioSession.sharedInstance().category
+        return category == .playAndRecord || category == .record
+    }
+
+    /// Mikrofon aus für die Tastatur. Transkript (`finalizedPrefix` / `transcript`) bleibt.
+    func pauseForTextInput() {
+        guard holdsRecordingRoute else { return }
+        wantsRecording = false
+        isRestartingRecognition = false
+        foldCurrentHypothesisIntoPrefix()
+        finishRecording(cancelTask: true, markStopped: true)
+    }
+
     private func finishRecording(cancelTask: Bool, markStopped: Bool = true) {
+        recognitionGeneration += 1
         if markStopped {
             wantsRecording = false
         }
         tearDownRecognition(cancelTask: cancelTask, stopEngine: true)
-        isRecording = false
-        level = 0
+        if isRecording {
+            isRecording = false
+        }
+        if level != 0 {
+            level = 0
+        }
         receivedAudioFrames = false
         isRestartingRecognition = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        releaseRecordingSession()
+    }
+
+    /// `.playAndRecord` + `.measurement` bleibt nach `setActive(false)` oft die
+    /// aktive Route, solange die Kategorie nicht verlassen wird. Ambient gibt
+    /// sie frei, damit die Systemtastatur andocken kann.
+    private func releaseRecordingSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
@@ -468,9 +509,9 @@ struct QuickCaptureSheet: View {
     @StateObject private var commitStore = CaptureCommitStore()
     /// Ein Transkript für Tippen und Diktat. BoxDelta liest nur das.
     @State private var text = ""
-    /// Fokus sperrt Sprache im Feld. Das Mikrofon läuft dabei weiter.
+    /// Fokus sperrt Sprache im Feld. Die Aufnahme pausiert dafür, der Text bleibt.
     @State private var gate = CaptureEditorGate()
-    /// Echtes Textfeld. true = First Responder, iOS-Tastatur ist offen.
+    /// Echtes Textfeld. true = First Responder, Systemtastatur soll offen sein.
     @State private var editorFocused = false
     /// Verhindert, dass ein Sprach-Update als Tastendruck die Hoheit zurückholt.
     @State private var speechAppliedText: String?
@@ -543,8 +584,16 @@ struct QuickCaptureSheet: View {
                 }
                 Section {
                     ZStack(alignment: .topLeading) {
-                        CaptureTextEditor(text: $text, isFocused: $editorFocused)
-                            .frame(minHeight: 140)
+                        CaptureTextEditor(text: $text, isFocused: $editorFocused) {
+                            speech.pauseForTextInput()
+                            let spoken = speech.transcript
+                            guard gate.speechMayWriteField else { return }
+                            let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty, text != spoken else { return }
+                            speechAppliedText = spoken
+                            text = spoken
+                        }
+                        .frame(minHeight: 140)
                         if text.isEmpty && !editorFocused {
                             Text("Hier tippen")
                                 .font(.system(size: 17))
@@ -675,13 +724,15 @@ struct QuickCaptureSheet: View {
             smartTasks.removeAll()
         }
         .onChange(of: speech.transcript) { _, newValue in
-            // Fokus lässt das Mikrofon laufen, schreibt die Partials aber nicht ins Feld.
+            // Während des Tippens schreibt Sprache den Cursor nicht um.
             guard let replacement = gate.speechReplacement(for: text, speechNow: newValue) else { return }
             speechAppliedText = replacement
             text = replacement
         }
         .onChange(of: editorFocused) { _, focused in
             if focused {
+                // Dieselbe Pause wie der Tipp ins Feld. Danach ist die Route frei.
+                speech.pauseForTextInput()
                 var next = gate
                 next.noteFocus(editor: text, speechNow: speech.transcript)
                 gate = next
@@ -697,8 +748,9 @@ struct QuickCaptureSheet: View {
             speech.stop()
             return
         }
-        if !gate.speechMayWriteField {
+        if editorFocused || !gate.speechMayWriteField {
             resumeDictationFromEditor()
+            editorFocused = false
         }
         speech.startAppending(to: text)
     }
@@ -1053,26 +1105,31 @@ struct CapturePreviewRow: View {
     }
 }
 
-/// UITextView, damit ein Tipp auf dem iPad First Responder wird und die
-/// Software-Tastatur erscheint — auch während das Mikrofon aufnimmt.
+/// UITextView. Ein Tipp pausiert zuerst die Aufnahme-Route und wird erst dann
+/// First Responder, sonst bleibt die Systemtastatur auf dem iPad aus.
 /// Sprach-Updates schreiben den Text nicht um, solange der Cursor im Feld ist.
 struct CaptureTextEditor: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
+    var prepareForKeyboard: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, isFocused: $isFocused)
+        Coordinator(text: $text, isFocused: $isFocused, prepareForKeyboard: prepareForKeyboard)
     }
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+    func makeUIView(context: Context) -> CaptureKeyboardTextView {
+        let view = CaptureKeyboardTextView()
         view.delegate = context.coordinator
+        view.prepareForKeyboard = { [weak coordinator = context.coordinator] view in
+            coordinator?.prepareForKeyboard(view)
+        }
         view.backgroundColor = .clear
         view.textColor = .white
         view.tintColor = UIColor(red: 1, green: 0.624, blue: 0.039, alpha: 1)
         view.font = .systemFont(ofSize: 17)
         view.keyboardAppearance = .dark
         view.keyboardType = .default
+        view.inputView = nil
         view.autocorrectionType = .yes
         view.autocapitalizationType = .sentences
         view.isEditable = true
@@ -1095,22 +1152,26 @@ struct CaptureTextEditor: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UITextView, context: Context) {
+    func updateUIView(_ uiView: CaptureKeyboardTextView, context: Context) {
         context.coordinator.text = $text
         context.coordinator.isFocused = $isFocused
+        context.coordinator.releaseAudioRoute = prepareForKeyboard
+        uiView.prepareForKeyboard = { [weak coordinator = context.coordinator] view in
+            coordinator?.prepareForKeyboard(view)
+        }
         if !uiView.isFirstResponder, uiView.text != text {
             uiView.text = text
         }
         if isFocused {
-            if !uiView.isFirstResponder, uiView.window != nil {
-                uiView.becomeFirstResponder()
+            if !uiView.isFirstResponder, uiView.window != nil, !uiView.isEntering {
+                _ = uiView.becomeFirstResponder()
             }
         } else if uiView.isFirstResponder {
             uiView.resignFirstResponder()
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: CaptureKeyboardTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -1120,10 +1181,23 @@ struct CaptureTextEditor: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var text: Binding<String>
         var isFocused: Binding<Bool>
+        var releaseAudioRoute: () -> Void
 
-        init(text: Binding<String>, isFocused: Binding<Bool>) {
+        init(text: Binding<String>, isFocused: Binding<Bool>, prepareForKeyboard: @escaping () -> Void) {
             self.text = text
             self.isFocused = isFocused
+            self.releaseAudioRoute = prepareForKeyboard
+        }
+
+        func prepareForKeyboard(_ view: UITextView) {
+            releaseAudioRoute()
+            let value = text.wrappedValue
+            if view.text != value {
+                view.text = value
+            }
+            if !isFocused.wrappedValue {
+                isFocused.wrappedValue = true
+            }
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -1141,6 +1215,50 @@ struct CaptureTextEditor: UIViewRepresentable {
         @objc func finishEditing() {
             isFocused.wrappedValue = false
         }
+    }
+}
+
+/// Pausiert die Aufnahme, bevor UIKit die Tastatur anfordert.
+/// `reloadInputViews` auf dem nächsten Lauf, weil die Session-Route
+/// erst danach wirklich frei ist.
+final class CaptureKeyboardTextView: UITextView {
+    var prepareForKeyboard: ((UITextView) -> Void)?
+    private(set) var isEntering = false
+    private var focusAttempts = 0
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        focusAttempts = 0
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        if !isEntering {
+            isEntering = true
+            window?.makeKey()
+            prepareForKeyboard?(self)
+            isEntering = false
+        }
+        window?.makeKey()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusAttempts = 0
+            reloadInputViews()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isFirstResponder, self.window != nil else { return }
+                self.window?.makeKey()
+                // Route kann nach dem Cancel der Spracherkennung noch einmal
+                // auf Aufnahme zurückfallen. Dann erst neu anfordern.
+                self.prepareForKeyboard?(self)
+                self.reloadInputViews()
+            }
+        } else if window != nil, focusAttempts < 2 {
+            focusAttempts += 1
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, !self.isFirstResponder else { return }
+                _ = self.becomeFirstResponder()
+            }
+        }
+        return accepted
     }
 }
 

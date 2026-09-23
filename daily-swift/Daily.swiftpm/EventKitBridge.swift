@@ -92,41 +92,31 @@ enum EventKitBridge {
     private static func requestAccessIfNeeded() async -> Bool {
         let status = EKEventStore.authorizationStatus(for: .event)
 
+        switch status {
+        case .fullAccess:
+            return true
+        case .denied:
+            setAccess(.denied)
+            return false
+        case .restricted:
+            setAccess(.restricted)
+            return false
+        case .writeOnly, .notDetermined:
+            break
+        default:
+            // `.authorized` (raw 3) ist der volle Zugriff vor iOS 17.
+            // Als Case genannt warnt der Compiler; der Switch muss ihn trotzdem treffen.
+            if status.rawValue == 3 { return true }
+            break
+        }
+
         if #available(iOS 17.0, *) {
-            switch status {
-            case .fullAccess:
-                return true
-            case .denied:
-                setAccess(.denied)
-                return false
-            case .restricted:
-                setAccess(.restricted)
-                return false
-            case .writeOnly, .notDetermined:
-                break
-            @unknown default:
-                break
-            }
             return await withCheckedContinuation { cont in
                 store.requestFullAccessToEvents { granted, _ in
                     cont.resume(returning: granted)
                 }
             }
         } else {
-            switch status {
-            case .authorized:
-                return true
-            case .denied:
-                setAccess(.denied)
-                return false
-            case .restricted:
-                setAccess(.restricted)
-                return false
-            case .notDetermined:
-                break
-            @unknown default:
-                break
-            }
             return await withCheckedContinuation { cont in
                 store.requestAccess(to: .event) { granted, _ in
                     cont.resume(returning: granted)

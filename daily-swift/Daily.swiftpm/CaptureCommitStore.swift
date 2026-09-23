@@ -322,7 +322,7 @@ final class CaptureCommitStore: ObservableObject {
         // Schon committete Boxen bleiben; der Text hängt an der letzten.
         if BoxDelta.isWindowFragmentTitle(title, window: window) {
             if let last = committed.last {
-                commitExtend(window: window, targetId: last.id, kind: .none, title: "")
+                commitExtend(window: window, targetId: last.id, kind: BoxDeltaKind.none, title: "")
                 return
             }
             heldFragmentRaw = joinRaw(heldFragmentRaw, window)
@@ -382,7 +382,7 @@ final class CaptureCommitStore: ObservableObject {
         guard !held.isEmpty else { return }
         heldFragmentRaw = ""
         if let last = committed.last, let idx = committed.firstIndex(where: { $0.id == last.id }) {
-            committed[idx] = makeBox(id: last.id, window: held, kind: .none, title: "", existing: last)
+            committed[idx] = makeBox(id: last.id, window: held, kind: BoxDeltaKind.none, title: "", existing: last)
             aiBoundIDs.insert(last.id)
             return
         }

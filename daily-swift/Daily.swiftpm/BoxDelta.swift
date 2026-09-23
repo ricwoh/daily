@@ -64,11 +64,11 @@ enum BoxDeltaKind: String, Equatable {
         let k = raw.lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: .punctuationCharacters)
-        if k.isEmpty || k == "none" { return .none }
+        if k.isEmpty || k == "none" { return BoxDeltaKind.none }
         if k.hasPrefix("todo") || k.hasPrefix("aufgabe") || k.hasPrefix("task") { return .todo }
         if k.hasPrefix("event") || k.hasPrefix("termin") { return .event }
         if k.hasPrefix("note") || k.hasPrefix("notiz") { return .note }
-        if k.hasPrefix("none") || k.hasPrefix("verwerf") || k.hasPrefix("discard") { return .none }
+        if k.hasPrefix("none") || k.hasPrefix("verwerf") || k.hasPrefix("discard") { return BoxDeltaKind.none }
         return nil
     }
 }
@@ -90,7 +90,7 @@ struct BoxDelta: Equatable {
                           title: String,
                           window: String) -> BoxDelta? {
         guard let parsedOp = BoxDeltaOp.parse(op) else { return nil }
-        let parsedKind = BoxDeltaKind.parse(kind) ?? .none
+        let parsedKind = BoxDeltaKind.parse(kind) ?? BoxDeltaKind.none
         let trimmedID = targetId.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = UUID(uuidString: trimmedID)
         return BoxDelta(op: parsedOp,
