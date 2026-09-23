@@ -23,6 +23,12 @@ jobs:
           swift-version: "5.10"
       - name: Syntax-Check aller Swift-Dateien
         run: swiftc -parse daily-swift/Daily.swiftpm/*.swift
+      - name: Tippen/Diktat-Merge
+        run: |
+          swiftc -o /tmp/test_capture_typing \
+            daily-swift/Daily.swiftpm/CaptureTyping.swift \
+            daily-swift/tools/test_capture_typing.swift
+          /tmp/test_capture_typing
 
   build-ios:
     if: github.event_name == 'pull_request'

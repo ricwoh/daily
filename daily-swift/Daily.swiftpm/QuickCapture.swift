@@ -6,6 +6,7 @@ import AVFoundation
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 //
 // Architektur: provisorischer Schwanz sofort, BoxDelta async (eine Op pro Fenster).
+// Tippen und Diktat teilen sich ein Transkript (`text`). Fokus stoppt das Mikrofon nicht.
 // Committete Boxen bleiben sticky. Pause steuert keine Grenze.
 // Pause steuert NICHTS: kein Silence-Timer, kein Segment-Commit, kein Clear.
 // SFSpeech ersetzt bestTranscription nach Pause — deshalb app-seitig akkumulieren
@@ -37,6 +38,8 @@ final class SpeechManager: ObservableObject {
     private let engine = AVAudioEngine()
     private var hasInputTap = false
     private var wantsRecording = false
+    /// Nächster `beginRecording` behält `finalizedPrefix` (getippter Text).
+    private var preserveTranscriptOnStart = false
     private var receivedAudioFrames = false
     /// Abgeschlossene Äußerungen (nach isFinal) — überleben Recognizer-Neustarts.
     private var finalizedPrefix = ""
@@ -57,8 +60,35 @@ final class SpeechManager: ObservableObject {
 
     func start() {
         wantsRecording = true
-        guard !isRecording else { return }
+        guard !isRecording else {
+            preserveTranscriptOnStart = false
+            return
+        }
         ensureSpeechAuthorization(startAfterAuthorization: true)
+    }
+
+    /// Mikrofon an, ohne einen schon getippten Text zu verwerfen.
+    /// Der Text wird Session-Prefix; die nächste Äußerung hängt sich an.
+    func startAppending(to existing: String) {
+        let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        finalizedPrefix = trimmed
+        currentHypothesis = ""
+        transcript = trimmed
+        preserveTranscriptOnStart = true
+        start()
+    }
+
+    /// Editor-Text wird die Baseline. Laufende Hypothesis verwerfen und,
+    /// falls das Mikrofon läuft, die Recognition neu starten — der nächste
+    /// Partial ist nur neue Sprache und ersetzt den getippten Text nicht.
+    func adoptEditedTranscript(_ edited: String) {
+        let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        finalizedPrefix = trimmed
+        currentHypothesis = ""
+        transcriptionAlternatives = []
+        transcript = trimmed
+        guard isRecording, wantsRecording, let recognizer, recognizer.isAvailable else { return }
+        restartRecognitionAfterUtterance()
     }
 
     func stop() {
@@ -127,7 +157,13 @@ final class SpeechManager: ObservableObject {
 
         tearDownRecognition(cancelTask: true, stopEngine: true)
         recognitionGeneration += 1
-        if resetSession {
+        let keepTranscript = preserveTranscriptOnStart
+        preserveTranscriptOnStart = false
+        if keepTranscript {
+            currentHypothesis = ""
+            transcriptionAlternatives = []
+            publishTranscript()
+        } else if resetSession {
             finalizedPrefix = ""
             currentHypothesis = ""
             transcript = ""
@@ -416,8 +452,15 @@ struct QuickCaptureSheet: View {
     @StateObject private var speech = SpeechManager()
     /// Fertige Karten nur aus dem Commit-Store (sticky); nie aus SFSpeech-Buffer.
     @StateObject private var commitStore = CaptureCommitStore()
-    /// Wachsendes Session-Transkript (Diktat + Tippen).
+    /// Ein Transkript für Tippen und Diktat. BoxDelta liest nur das.
     @State private var text = ""
+    /// Fokus sperrt Sprache im Feld. Das Mikrofon läuft dabei weiter.
+    @State private var gate = CaptureEditorGate()
+    /// Verhindert, dass ein Sprach-Update als Tastendruck die Hoheit zurückholt.
+    @State private var speechAppliedText: String?
+    /// Letzter Text, der schon im Commit-Store liegt. Save zieht nach, falls Resume
+    /// im selben Tipp noch Wörter angehängt hat.
+    @State private var ingestedText = ""
     @State private var type: CaptureType = .note
     @State private var eventDate = Date()
     @State private var eventDuration = 1
@@ -483,15 +526,36 @@ struct QuickCaptureSheet: View {
                         sourceHint
                     }
                 }
-                Section("Was hast du auf dem Herzen?") {
+                Section {
                     TextField("Eingabe…", text: $text, axis: .vertical)
                         .focused($textFocused)
                         .lineLimit(3...8)
+                        .font(.system(size: 16))
+                    Button {
+                        toggleMicrophone()
+                    } label: {
+                        Label(speech.isRecording ? "Mikrofon aus" : "Mikrofon an",
+                              systemImage: speech.isRecording ? "mic.slash" : "mic.fill")
+                    }
+                    if textFocused {
+                        Button("Weiter diktieren") {
+                            resumeDictationExplicitly()
+                        }
+                    }
+                } header: {
+                    Text("Was hast du auf dem Herzen?")
+                } footer: {
+                    Text("Tippen und Diktat landen im selben Text.")
                 }
                 if !speech.isRecording, !speech.transcriptionAlternatives.isEmpty {
                     Section {
                         ForEach(speech.transcriptionAlternatives, id: \.self) { alt in
                             Button {
+                                var next = gate
+                                next.noteFocus(editor: alt, speechNow: alt)
+                                gate = next
+                                speech.adoptEditedTranscript(alt)
+                                speechAppliedText = alt
                                 text = alt
                                 textFocused = true
                             } label: {
@@ -551,13 +615,34 @@ struct QuickCaptureSheet: View {
                     }
                     .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Button("Weiter diktieren") {
+                        resumeDictationExplicitly()
+                    }
+                    Spacer()
+                    Button("Fertig") {
+                        textFocused = false
+                    }
+                }
             }
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            speech.start()
+            speech.startAppending(to: text)
         }
         .onChange(of: text) { _, newValue in
+            if speechAppliedText == newValue {
+                speechAppliedText = nil
+            } else if textFocused {
+                let spoken = speech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                let typed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if typed != spoken {
+                    var next = gate
+                    next.noteUserEdit(speechNow: speech.transcript)
+                    gate = next
+                }
+                speechAppliedText = nil
+            }
             scheduleContentSplit(for: newValue)
         }
         .onDisappear {
@@ -569,17 +654,55 @@ struct QuickCaptureSheet: View {
             smartTasks.removeAll()
         }
         .onChange(of: speech.transcript) { _, newValue in
-            guard !textFocused else { return }
-            // Wipe-Schutz: leeren Recognizer-Stand nie über Session-Text legen.
-            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return }
-            text = newValue
+            // Fokus lässt das Mikrofon laufen, schreibt die Partials aber nicht ins Feld.
+            guard let replacement = gate.speechReplacement(for: text, speechNow: newValue) else { return }
+            speechAppliedText = replacement
+            text = replacement
         }
         .onChange(of: textFocused) { _, focused in
             if focused {
-                speech.stop()
+                var next = gate
+                next.noteFocus(editor: text, speechNow: speech.transcript)
+                gate = next
+            } else {
+                resumeDictationFromEditor()
             }
         }
+    }
+
+    /// Mikrofon an/aus, ohne das Textfeld zu leeren.
+    private func toggleMicrophone() {
+        if speech.isRecording {
+            speech.stop()
+            return
+        }
+        if !gate.speechMayWriteField {
+            resumeDictationFromEditor()
+        }
+        speech.startAppending(to: text)
+    }
+
+    /// Feld verlassen oder „Weiter diktieren“: getippter Text bleibt,
+    /// neue Sprache hängt sich an und darf das Feld wieder schreiben.
+    private func resumeDictationFromEditor() {
+        var next = gate
+        let result = next.resume(editor: text, speechNow: speech.transcript)
+        gate = next
+        if result.text != text {
+            speechAppliedText = result.text
+            text = result.text
+        }
+        if result.adoptIntoSpeech {
+            speech.adoptEditedTranscript(result.text)
+        }
+    }
+
+    private func resumeDictationExplicitly() {
+        resumeDictationFromEditor()
+        if !speech.isRecording {
+            speech.startAppending(to: text)
+        }
+        textFocused = false
     }
 
     @ViewBuilder private var sourceHint: some View {
@@ -598,6 +721,7 @@ struct QuickCaptureSheet: View {
 
     /// Provisorische Karte sofort; BoxDelta async, sobald 8 neue Wörter da sind.
     private func scheduleContentSplit(for input: String) {
+        ingestedText = input
         classifyTask?.cancel()
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -759,6 +883,12 @@ struct QuickCaptureSheet: View {
     }
 
     private func save() {
+        if !gate.speechMayWriteField {
+            resumeDictationFromEditor()
+        }
+        if text != ingestedText {
+            scheduleContentSplit(for: text)
+        }
         for (_, task) in smartTasks { task.cancel() }
         smartTasks.removeAll()
         classifyTask?.cancel()
