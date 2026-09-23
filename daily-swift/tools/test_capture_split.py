@@ -937,6 +937,52 @@ def usable_title(raw: str) -> str | None:
     return trimmed
 
 
+def plain_words(text: str) -> list[str]:
+    words: list[str] = []
+    for raw in text.split():
+        word = raw.lower()
+        while word and not word[0].isalnum() and word[0] != ":":
+            word = word[1:]
+        while word and not word[-1].isalnum() and word[-1] != ":":
+            word = word[:-1]
+        if word:
+            words.append(word)
+    return words
+
+
+def _is_content_token(word: str) -> bool:
+    if len(word) < 3 or not any(ch.isalpha() for ch in word):
+        return False
+    if any(ch.isdigit() for ch in word):
+        return False
+    return word not in STOPWORDS
+
+
+def _contains_contiguous(needle: list[str], haystack: list[str]) -> bool:
+    if not needle or len(haystack) < len(needle):
+        return False
+    last = len(haystack) - len(needle)
+    for index in range(last + 1):
+        if haystack[index:index + len(needle)] == needle:
+            return True
+    return False
+
+
+def is_window_fragment_title(title: str, window: str) -> bool:
+    """Mirror BoxDelta.isWindowFragmentTitle. No new keyword list."""
+    title_words = plain_words(title)
+    window_words = plain_words(window)
+    if not title_words or len(title_words) > 2 or len(window_words) <= len(title_words):
+        return False
+    if not _contains_contiguous(title_words, window_words):
+        return False
+    if window_words[:len(title_words)] == title_words:
+        return False
+    if len(title_words) == 2 and any(_is_content_token(word) for word in title_words):
+        return False
+    return True
+
+
 def same_words(a: str, b: str) -> bool:
     def norm(s: str) -> str:
         return " ".join(ch.lower() if ch.isalnum() else " " for ch in s).split()
@@ -979,6 +1025,7 @@ class DeltaStore:
         self.delta_on = False
         self.bound: set[str] = set()
         self.discarded_session = False
+        self.held = ""
 
     def enable(self) -> None:
         self.delta_on = True
@@ -1029,15 +1076,29 @@ class DeltaStore:
         return True
 
     def _open(self, delta: Delta) -> None:
+        if is_window_fragment_title(delta.title, delta.window):
+            if self.committed:
+                last = self.committed[-1]
+                self._extend(Delta("extend", last.id, "none", "", delta.window))
+                return
+            self.held = f"{self.held} {delta.window}".strip()
+            self.consumed += len(delta_words(delta.window))
+            self.live = None
+            self._refresh_tail()
+            return
+        spoken = delta.window
+        if self.held:
+            spoken = f"{self.held} {spoken}".strip()
+            self.held = ""
         kept = list(self.committed)
         if self.live and all(b.id != self.live.id for b in kept):
             box_id = self.live.id
         else:
             box_id = str(uuid.uuid4())
         kind = delta.kind if delta.kind != "none" else "note"
-        title = resolved_title(delta.title, delta.window, None)
+        title = resolved_title(delta.title, spoken, None)
         # Append. A later open never replaces a box already committed.
-        self.committed = kept + [DeltaBox(box_id, kind, title, delta.window)]
+        self.committed = kept + [DeltaBox(box_id, kind, title, spoken)]
         self.bound.add(box_id)
         self.discarded_session = False
         self.live = None
@@ -1427,6 +1488,67 @@ def run_box_delta_checks() -> tuple[int, int]:
         "empty extend title keeps the appointment",
         wiped.committed[0].title if wiped.committed else "",
     )
+
+    # Fragment titles must not become their own cards. Real opens stay.
+    expect(not is_window_fragment_title("mit Tobi", "Freitag mit Tobi um 16:00 Uhr 16:40 Uhr"),
+           "mit Tobi stays an open title")
+    expect(not is_window_fragment_title("12:30 Uhr", "12:30 Uhr das heißt dann geh ich mit"),
+           "leading clock stays an open title")
+    expect(not is_window_fragment_title("Käse kaufen", "Käse kaufen heute Abend im Laden noch bitte"),
+           "leading todo stays an open title")
+    expect(is_window_fragment_title("Für morgen", "in drei Wochen Ich muss noch Für morgen"),
+           "für morgen is a fragment")
+    expect(is_window_fragment_title("nach", "heute Abend nach der Versammlung so ja das"),
+           "nach is a fragment")
+    expect(is_window_fragment_title("Versammlung", "heute Abend nach der Versammlung so ja das"),
+           "Versammlung is a fragment")
+    expect(is_window_fragment_title("19:00 Uhr", "wird es sein 19:00 Uhr"),
+           "trailing clock is a fragment")
+
+    meal = (
+        "Hallo hallo ich würde am Freitag mit Saskia in den Dienst gehen Aber erst "
+        "der Freitag in drei Wochen Ich muss noch Für morgen Meal Prep vorbereiten "
+        "Ich denk das mache ich heute Abend nach der Versammlung so ja das wird es "
+        "sein 19:00 Uhr"
+    )
+    meal_store = DeltaStore()
+    meal_store.enable()
+    meal_store.ingest(meal)
+    meal_ops = _apply_closed(meal_store, [
+        ("open", None, "event", "Saskia"),
+        ("open", None, "event", "Dienst mit Saskia"),
+        ("open", None, "event", "Für morgen"),
+        ("open", None, "todo", "Meal Prep vorbereiten"),
+        ("open", None, "event", "Versammlung"),
+    ])
+    expect(meal_ops[0] == "open" and meal_ops[1] == "open", "lead-in fragment then real open", str(meal_ops))
+    tail = " ".join(meal_store._pending())
+    expect("19:00" in tail, "19:00 still pending", tail)
+    meal_store.apply(Delta("open", None, "todo", "19:00 Uhr", tail))
+    titles = [box.title for box in meal_store.committed]
+    expect(len(meal_store.committed) == 2, "fragment windows are not their own cards", str(titles))
+    expect(meal_store.committed[0].title == "Dienst mit Saskia", "appointment title kept", titles[0] if titles else "")
+    expect(
+        "Saskia" in meal_store.committed[0].raw and "Freitag" in meal_store.committed[0].raw,
+        "appointment keeps friday and saskia",
+        meal_store.committed[0].raw if meal_store.committed else "",
+    )
+    expect(meal_store.committed[1].kind == "todo", "meal prep stays a todo")
+    expect(
+        "Meal Prep" in meal_store.committed[1].title
+        and "Versammlung" in meal_store.committed[1].raw
+        and "19:00" in meal_store.committed[1].raw,
+        "time and meeting fold into meal prep",
+        meal_store.committed[1].raw if len(meal_store.committed) > 1 else "",
+    )
+    expect(
+        all(title not in {"Für morgen", "nach", "Versammlung", "19:00 Uhr"} for title in titles),
+        "no fragment card titles",
+        str(titles),
+    )
+    kept_ids = [box.id for box in meal_store.committed]
+    meal_store.ingest(meal)
+    expect([box.id for box in meal_store.committed] == kept_ids, "later ingest keeps both real cards")
 
     return failed, checks
 

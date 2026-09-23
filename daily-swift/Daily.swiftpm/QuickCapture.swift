@@ -1,12 +1,15 @@
 import SwiftUI
 import Speech
 import AVFoundation
+import UIKit
 
 // MARK: - Schnellerfassung (Mic-Button)
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 //
 // Architektur: provisorischer Schwanz sofort, BoxDelta async (eine Op pro Fenster).
 // Tippen und Diktat teilen sich ein Transkript (`text`). Fokus stoppt das Mikrofon nicht.
+// Ein Tipp ins Textfeld macht es zum First Responder — die iOS-Tastatur kommt hoch.
+// Das Mikrofon ist ein Schalter unter dem Sheet, nicht eine Zeile im Text.
 // Committete Boxen bleiben sticky. Pause steuert keine Grenze.
 // Pause steuert NICHTS: kein Silence-Timer, kein Segment-Commit, kein Clear.
 // SFSpeech ersetzt bestTranscription nach Pause — deshalb app-seitig akkumulieren
@@ -175,7 +178,18 @@ final class SpeechManager: ObservableObject {
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
-            try audioSession.setCategory(.record, mode: .default, options: [.duckOthers])
+            // `.record` unterdrückt auf dem iPad die Software-Tastatur.
+            // playAndRecord plus Systemtöne während der Aufnahme lässt sie zu.
+            do {
+                try audioSession.setCategory(.playAndRecord,
+                                             mode: .measurement,
+                                             options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
+            } catch {
+                try audioSession.setCategory(.playAndRecord,
+                                             mode: .measurement,
+                                             options: [.duckOthers, .defaultToSpeaker])
+            }
+            try? audioSession.setAllowHapticsAndSystemSoundsDuringRecording(true)
             try audioSession.setActive(true)
 
             let inputNode = engine.inputNode
@@ -456,6 +470,8 @@ struct QuickCaptureSheet: View {
     @State private var text = ""
     /// Fokus sperrt Sprache im Feld. Das Mikrofon läuft dabei weiter.
     @State private var gate = CaptureEditorGate()
+    /// Echtes Textfeld. true = First Responder, iOS-Tastatur ist offen.
+    @State private var editorFocused = false
     /// Verhindert, dass ein Sprach-Update als Tastendruck die Hoheit zurückholt.
     @State private var speechAppliedText: String?
     /// Letzter Text, der schon im Commit-Store liegt. Save zieht nach, falls Resume
@@ -475,7 +491,6 @@ struct QuickCaptureSheet: View {
     @State private var deltaDebounce: Task<Void, Never>?
     @State private var inFlightWindow: String?
     @State private var debouncedWindow: String?
-    @FocusState private var textFocused: Bool
 
     /// Preview = committed + live aus dem Store.
     private var suggestions: [CaptureSuggestion] { commitStore.displayCards }
@@ -527,19 +542,15 @@ struct QuickCaptureSheet: View {
                     }
                 }
                 Section {
-                    TextField("Eingabe…", text: $text, axis: .vertical)
-                        .focused($textFocused)
-                        .lineLimit(3...8)
-                        .font(.system(size: 16))
-                    Button {
-                        toggleMicrophone()
-                    } label: {
-                        Label(speech.isRecording ? "Mikrofon aus" : "Mikrofon an",
-                              systemImage: speech.isRecording ? "mic.slash" : "mic.fill")
-                    }
-                    if textFocused {
-                        Button("Weiter diktieren") {
-                            resumeDictationExplicitly()
+                    ZStack(alignment: .topLeading) {
+                        CaptureTextEditor(text: $text, isFocused: $editorFocused)
+                            .frame(minHeight: 140)
+                        if text.isEmpty && !editorFocused {
+                            Text("Hier tippen")
+                                .font(.system(size: 17))
+                                .foregroundColor(.text3)
+                                .padding(.top, 8)
+                                .allowsHitTesting(false)
                         }
                     }
                 } header: {
@@ -557,7 +568,7 @@ struct QuickCaptureSheet: View {
                                 speech.adoptEditedTranscript(alt)
                                 speechAppliedText = alt
                                 text = alt
-                                textFocused = true
+                                editorFocused = true
                             } label: {
                                 Text(alt)
                                     .font(.system(size: 14))
@@ -615,16 +626,26 @@ struct QuickCaptureSheet: View {
                     }
                     .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Button("Weiter diktieren") {
-                        resumeDictationExplicitly()
-                    }
-                    Spacer()
-                    Button("Fertig") {
-                        textFocused = false
-                    }
-                }
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                toggleMicrophone()
+            } label: {
+                Label(speech.isRecording ? "Mikrofon an" : "Mikrofon aus",
+                      systemImage: speech.isRecording ? "mic.fill" : "mic.slash")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(speech.isRecording ? Color.bg : .white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(speech.isRecording ? Color.accent : Color.bgElev2)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .background(Color.bg.ignoresSafeArea())
         }
         .preferredColorScheme(.dark)
         .onAppear {
@@ -633,7 +654,7 @@ struct QuickCaptureSheet: View {
         .onChange(of: text) { _, newValue in
             if speechAppliedText == newValue {
                 speechAppliedText = nil
-            } else if textFocused {
+            } else if editorFocused {
                 let spoken = speech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                 let typed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if typed != spoken {
@@ -659,7 +680,7 @@ struct QuickCaptureSheet: View {
             speechAppliedText = replacement
             text = replacement
         }
-        .onChange(of: textFocused) { _, focused in
+        .onChange(of: editorFocused) { _, focused in
             if focused {
                 var next = gate
                 next.noteFocus(editor: text, speechNow: speech.transcript)
@@ -682,8 +703,8 @@ struct QuickCaptureSheet: View {
         speech.startAppending(to: text)
     }
 
-    /// Feld verlassen oder „Weiter diktieren“: getippter Text bleibt,
-    /// neue Sprache hängt sich an und darf das Feld wieder schreiben.
+    /// Feld verlassen: getippter Text bleibt, neue Sprache hängt sich an
+    /// und darf das Feld wieder schreiben.
     private func resumeDictationFromEditor() {
         var next = gate
         let result = next.resume(editor: text, speechNow: speech.transcript)
@@ -695,14 +716,6 @@ struct QuickCaptureSheet: View {
         if result.adoptIntoSpeech {
             speech.adoptEditedTranscript(result.text)
         }
-    }
-
-    private func resumeDictationExplicitly() {
-        resumeDictationFromEditor()
-        if !speech.isRecording {
-            speech.startAppending(to: text)
-        }
-        textFocused = false
     }
 
     @ViewBuilder private var sourceHint: some View {
@@ -1037,6 +1050,97 @@ struct CapturePreviewRow: View {
             f.dateFormat = "EEEE, d. MMM, HH:mm"
         }
         return f.string(from: date)
+    }
+}
+
+/// UITextView, damit ein Tipp auf dem iPad First Responder wird und die
+/// Software-Tastatur erscheint — auch während das Mikrofon aufnimmt.
+/// Sprach-Updates schreiben den Text nicht um, solange der Cursor im Feld ist.
+struct CaptureTextEditor: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, isFocused: $isFocused)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.textColor = .white
+        view.tintColor = UIColor(red: 1, green: 0.624, blue: 0.039, alpha: 1)
+        view.font = .systemFont(ofSize: 17)
+        view.keyboardAppearance = .dark
+        view.keyboardType = .default
+        view.autocorrectionType = .yes
+        view.autocapitalizationType = .sentences
+        view.isEditable = true
+        view.isSelectable = true
+        view.isScrollEnabled = true
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+        let done = UIBarButtonItem(title: "Fertig",
+                                   style: .done,
+                                   target: context.coordinator,
+                                   action: #selector(Coordinator.finishEditing))
+        bar.items = [flex, done]
+        bar.barStyle = .black
+        view.inputAccessoryView = bar
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.isFocused = $isFocused
+        if !uiView.isFirstResponder, uiView.text != text {
+            uiView.text = text
+        }
+        if isFocused {
+            if !uiView.isFirstResponder, uiView.window != nil {
+                uiView.becomeFirstResponder()
+            }
+        } else if uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.bounds.width
+        guard width > 0 else { return nil }
+        let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: max(140, min(fitted.height, 240)))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>
+        var isFocused: Binding<Bool>
+
+        init(text: Binding<String>, isFocused: Binding<Bool>) {
+            self.text = text
+            self.isFocused = isFocused
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            text.wrappedValue = textView.text ?? ""
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            isFocused.wrappedValue = true
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            isFocused.wrappedValue = false
+        }
+
+        @objc func finishEditing() {
+            isFocused.wrappedValue = false
+        }
     }
 }
 

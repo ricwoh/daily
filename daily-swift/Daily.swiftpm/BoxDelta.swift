@@ -121,6 +121,51 @@ struct BoxDelta: Equatable {
         guard !trimmed.isEmpty, !isBareKindTitle(trimmed) else { return nil }
         return trimmed
     }
+
+    /// Ein 8-Wort-Fenster wird nicht zur eigenen Karte, nur weil der Titel
+    /// ein Bruchstück daraus zitiert („für morgen“, „nach“, „Versammlung“,
+    /// „19:00 Uhr“). Ein Titel, der das Fenster anführt oder eine Sache
+    /// benennt („mit Tobi“, „Käse kaufen“, „12:30 Uhr“ am Anfang), bleibt.
+    static func isWindowFragmentTitle(_ title: String, window: String) -> Bool {
+        let titleWords = plainWords(title)
+        let windowWords = plainWords(window)
+        guard !titleWords.isEmpty, titleWords.count <= 2, windowWords.count > titleWords.count else {
+            return false
+        }
+        guard containsContiguous(titleWords, in: windowWords) else { return false }
+        if Array(windowWords.prefix(titleWords.count)) == titleWords { return false }
+        if titleWords.count == 2, titleWords.contains(where: isContentToken) { return false }
+        return true
+    }
+
+    private static func isContentToken(_ word: String) -> Bool {
+        guard word.count >= 3, word.contains(where: { $0.isLetter }) else { return false }
+        if word.contains(where: { $0.isNumber }) { return false }
+        if BoxRouter.isFunctionWord(word) { return false }
+        return true
+    }
+
+    private static func plainWords(_ text: String) -> [String] {
+        text.split(whereSeparator: { $0.isWhitespace }).compactMap { raw in
+            var word = String(raw).lowercased()
+            while let first = word.first, first.isPunctuation, first != ":" {
+                word.removeFirst()
+            }
+            while let last = word.last, last.isPunctuation {
+                word.removeLast()
+            }
+            return word.isEmpty ? nil : word
+        }
+    }
+
+    private static func containsContiguous(_ needle: [String], in haystack: [String]) -> Bool {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return false }
+        let last = haystack.count - needle.count
+        for index in 0...last {
+            if Array(haystack[index..<(index + needle.count)]) == needle { return true }
+        }
+        return false
+    }
 }
 
 enum BoxDeltaWindow {

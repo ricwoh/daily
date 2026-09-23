@@ -279,6 +279,11 @@ enum BoxRouter {
         "um", "uhr", "heute", "morgen", "übermorgen", "uebermorgen",
     ]
 
+    /// Funktionswort aus der bestehenden Stopwortmenge. Keine neue Liste.
+    static func isFunctionWord(_ word: String) -> Bool {
+        stopwords.contains(word.lowercased())
+    }
+
     private static let topicLexemes: Set<String> = [
         "termin", "arzt", "ärztin", "zahnarzt", "treffen", "meeting",
         "park", "dienst", "schule", "training", "erinnerung", "notiz",

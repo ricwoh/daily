@@ -51,6 +51,8 @@ final class CaptureCommitStore: ObservableObject {
     private(set) var aiDiscardedSession = false
     /// Voller Session-Text, an dem die Wortfenster hängen. Nicht die Karten-Wahrheit.
     private(set) var sessionText = ""
+    /// Bruchstück-Fenster, bevor die erste echte Box da ist. Keine eigene Karte.
+    private var heldFragmentRaw = ""
 
     /// Save darf classifyAll nicht mehr drüberlegen, sobald eine Delta
     /// Wörter verbraucht hat — auch wenn sie nur Smalltalk verworfen hat.
@@ -145,11 +147,13 @@ final class CaptureCommitStore: ObservableObject {
         deltaRoutingEnabled = false
         aiDiscardedSession = false
         sessionText = ""
+        heldFragmentRaw = ""
     }
 
     /// Live-Box als fertig übernehmen (Speichern / Session-Ende).
     /// Nicht bei Pause aufrufen — das wäre Silence-Commit.
     func finalizeLiveForSave() {
+        absorbHeldFragment()
         guard let live else { return }
         if deltaRoutingEnabled, BoxRouter.isClearlyIrrelevant(live.rawSpoken) {
             self.live = nil
@@ -314,6 +318,23 @@ final class CaptureCommitStore: ObservableObject {
     }
 
     private func commitOpen(window: String, kind: BoxDeltaKind, title: String) {
+        // Bruchstück zitiert das Fenster nur. Keine neue Karte, keine Titel-Änderung.
+        // Schon committete Boxen bleiben; der Text hängt an der letzten.
+        if BoxDelta.isWindowFragmentTitle(title, window: window) {
+            if let last = committed.last {
+                commitExtend(window: window, targetId: last.id, kind: .none, title: "")
+                return
+            }
+            heldFragmentRaw = joinRaw(heldFragmentRaw, window)
+            consume(window)
+            live = nil
+            refreshProvisionalTail()
+            return
+        }
+
+        let spoken = joinRaw(heldFragmentRaw, window)
+        heldFragmentRaw = ""
+
         let kept = committed
         let id: UUID
         if let live, !kept.contains(where: { $0.id == live.id }) {
@@ -321,7 +342,7 @@ final class CaptureCommitStore: ObservableObject {
         } else {
             id = UUID()
         }
-        let box = makeBox(id: id, window: window, kind: kind, title: title, existing: nil)
+        let box = makeBox(id: id, window: spoken, kind: kind, title: title, existing: nil)
         // Anhängen. Eine spätere open ersetzt keine schon committete Box,
         // auch nicht wenn ihr Titel nur „Termin“ ist.
         committed = kept + [box]
@@ -353,6 +374,34 @@ final class CaptureCommitStore: ObservableObject {
         live = nil
         consume(window)
         refreshProvisionalTail()
+    }
+
+    /// Lead-in ohne echte Box nicht verwerfen, wenn gespeichert wird.
+    private func absorbHeldFragment() {
+        let held = heldFragmentRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !held.isEmpty else { return }
+        heldFragmentRaw = ""
+        if let last = committed.last, let idx = committed.firstIndex(where: { $0.id == last.id }) {
+            committed[idx] = makeBox(id: last.id, window: held, kind: .none, title: "", existing: last)
+            aiBoundIDs.insert(last.id)
+            return
+        }
+        guard !BoxRouter.isClearlyIrrelevant(held) else { return }
+        let draft = CaptureClassifier.classifySegment(held)
+        let candidate = draft?.title ?? held
+        let title = BoxDelta.isWindowFragmentTitle(candidate, window: held) ? held : candidate
+        let kind = draft.map { boxKind($0.type) } ?? .note
+        let box = makeBox(id: UUID(), window: held, kind: kind, title: title, existing: nil)
+        committed.append(box)
+        aiBoundIDs.insert(box.id)
+    }
+
+    private func boxKind(_ type: CaptureType) -> BoxDeltaKind {
+        switch type {
+        case .todo: return .todo
+        case .event: return .event
+        case .note: return .note
+        }
     }
 
     private func commitDiscard(window: String, targetId: UUID?) {

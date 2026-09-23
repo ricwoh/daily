@@ -73,16 +73,18 @@ struct TodayView: View {
                 }
                 .ignoresSafeArea(edges: .top)
 
-                Button { showMic = true } label: {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(.bg)
-                        .frame(width: 60, height: 60)
-                        .background(Color.accent)
-                        .clipShape(Circle())
-                        .shadow(color: Color.accent.opacity(0.4), radius: 12, y: 4)
+                if !showMic {
+                    Button { showMic = true } label: {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(.bg)
+                            .frame(width: 60, height: 60)
+                            .background(Color.accent)
+                            .clipShape(Circle())
+                            .shadow(color: Color.accent.opacity(0.4), radius: 12, y: 4)
+                    }
+                    .padding(.bottom, 20)
                 }
-                .padding(.bottom, 20)
             }
             .navigationTitle("Heute")
             .navigationBarTitleDisplayMode(.inline)

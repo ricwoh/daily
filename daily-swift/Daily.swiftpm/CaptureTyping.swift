@@ -5,7 +5,7 @@ import Foundation
 // Das Textfeld ist die eine Wahrheit für BoxDelta / CaptureCommitStore.
 // Sprache schreibt nur hinein, solange der Editor nicht die Hoheit hat.
 // Fokus stoppt das Mikrofon nicht — er sperrt nur das Überschreiben.
-// Beim Verlassen oder bei „Weiter diktieren“ bleibt der getippte Text,
+// Beim Verlassen des Feldes bleibt der getippte Text,
 // und nur eine echte Fortsetzung der beim Fokus laufenden Äußerung
 // hängt sich hinten an. Revisionen ersetzen nichts.
 

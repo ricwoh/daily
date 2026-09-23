@@ -43,7 +43,7 @@ struct BoxDeltaGenerable {
     @Guide(description: "Genau eines: todo, event, note, none. Bei discard immer none. Das Kind-Wort ist kein Titel.")
     var kind: String
 
-    @Guide(description: "Kurzer Titel aus Wörtern dieses Fensters: Person, Ort oder Tätigkeit. Pflicht bei open, extend und retarget. Niemals nur Termin, To-Do, Notiz, event, todo oder note. Bei discard leer.")
+    @Guide(description: "Kurzer Titel der Sache: Person und Tätigkeit, oder die Aufgabe. Nicht ein Bruchstück aus der Mitte oder vom Ende des Fensters und nicht nur eine Uhrzeit. Niemals nur Termin, To-Do, Notiz, event, todo oder note. Bei discard leer.")
     var title: String
 }
 
@@ -418,6 +418,13 @@ enum SmartCapture {
         „noch was zum Termin …“ zur passenden früheren Box ist extend oder retarget.
         Uhrzeit allein macht keinen Termin. Eine echte Erzählung ist note, kein discard.
         Ein Fragment mit Uhrzeit oder Namen ist kein discard.
+        Ein 8-Wort-Fenster ist nicht von allein eine Karte.
+        open nur für eine neue Sache: andere Person, anderer Termin oder eine andere Pflicht.
+        title nennt diese Sache. Nicht ein, zwei Wörter aus der Mitte oder vom Ende des Fensters.
+        So ein Bruchstück ist extend der Box, zu der es gehört. Noch keine Box und nur Gerede: discard.
+        Die Uhrzeit oder der Ort danach ist extend, keine neue Karte und kein neuer Titel.
+        Zwei Pflichten im selben Monolog sind zwei Boxen. Die zweite ist open mit dem Namen der Pflicht.
+        „19:00 Uhr“ allein hängt an dieser Box, es wird keine Karte „19:00 Uhr“.
 
         Beispiel:
         „Hallo was geht ab“ → discard.
