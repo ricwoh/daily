@@ -12,10 +12,18 @@ on:
 
 jobs:
   proof:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - name: Umgebung
+        run: |
+          sw_vers
+          ls /Applications | grep -i xcode || true
+          sudo xcode-select -s /Applications/Xcode.app || true
+          xcodebuild -version
+          xcode-select -p
 
       - name: Simulator anlegen
         id: sim
