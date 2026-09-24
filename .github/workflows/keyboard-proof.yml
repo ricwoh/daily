@@ -79,9 +79,8 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           xcrun simctl privacy "$UDID" grant all "$BUNDLE" || true
           xcrun simctl launch "$UDID" "$BUNDLE"
-          sleep 8
+          sleep 10
           mkdir -p /tmp/proof
-          xcrun simctl io "$UDID" screenshot /tmp/proof/01-start.png
 
       - name: Tippen und Tastatur prüfen
         run: |
