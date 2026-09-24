@@ -1,0 +1,92 @@
+# TEMPORÄR: Nachweis, dass der Tipp ins Feld die Systemtastatur holt.
+# Läuft auf einem iPad-Simulator, tippt mit idb echte Touches und legt
+# Screenshots + Accessibility-Baum als Artefakt ab.
+# Wird nach dem Nachweis wieder entfernt — macOS-Minuten sind teuer.
+
+name: Keyboard-Nachweis
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["cursor/variant-a-script-first-9049"]
+
+jobs:
+  proof:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Simulator anlegen
+        id: sim
+        run: |
+          set -x
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes | grep -i ipad || true
+          RUNTIME=$(xcrun simctl list runtimes --json | python3 daily-swift/tools/pick_simulator.py runtime)
+          DEVTYPE=$(xcrun simctl list devicetypes --json | python3 daily-swift/tools/pick_simulator.py devicetype)
+          echo "runtime=$RUNTIME  devtype=$DEVTYPE"
+          UDID=$(xcrun simctl create daily-proof "$DEVTYPE" "$RUNTIME")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Software-Tastatur erzwingen
+        run: |
+          PLIST=~/Library/Preferences/com.apple.iphonesimulator.plist
+          UDID=${{ steps.sim.outputs.udid }}
+          /usr/libexec/PlistBuddy -c "Add :DevicePreferences dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :DevicePreferences:$UDID dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :DevicePreferences:$UDID:ConnectHardwareKeyboard bool false" "$PLIST" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Set :DevicePreferences:$UDID:ConnectHardwareKeyboard false" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print" "$PLIST" | head -30
+
+      - name: App bauen
+        working-directory: daily-swift/Daily.swiftpm
+        run: |
+          xcodebuild build \
+            -scheme Daily \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath /tmp/dd \
+            CODE_SIGNING_ALLOWED=NO | tail -20
+          ls -la /tmp/dd/Build/Products/Debug-iphonesimulator/
+
+      - name: idb installieren
+        run: |
+          set -x
+          brew tap facebook/fb
+          brew install idb-companion
+          python3 -m pip install --break-system-packages fb-idb || pipx install fb-idb
+          idb --help | head -5
+
+      - name: App starten
+        id: launch
+        run: |
+          set -x
+          UDID=${{ steps.sim.outputs.udid }}
+          APP=/tmp/dd/Build/Products/Debug-iphonesimulator/Daily.app
+          BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          echo "bundle=$BUNDLE" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl privacy "$UDID" grant all "$BUNDLE" || true
+          xcrun simctl launch "$UDID" "$BUNDLE"
+          sleep 8
+          mkdir -p /tmp/proof
+          xcrun simctl io "$UDID" screenshot /tmp/proof/01-start.png
+
+      - name: Tippen und Tastatur prüfen
+        run: |
+          set -x
+          UDID=${{ steps.sim.outputs.udid }}
+          idb_companion --udid "$UDID" --grpc-port 10882 > /tmp/proof/companion.log 2>&1 &
+          sleep 6
+          idb connect localhost 10882 || true
+          idb list-targets || true
+          python3 daily-swift/tools/keyboard_proof.py "$UDID" /tmp/proof
+
+      - name: Artefakte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-proof
+          path: /tmp/proof
