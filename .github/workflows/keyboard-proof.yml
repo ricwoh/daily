@@ -53,6 +53,7 @@ jobs:
         run: |
           set -x
           brew tap facebook/fb
+          brew trust facebook/fb || brew trust --formula facebook/fb/idb-companion
           brew install idb-companion
           python3 -m pip install --break-system-packages fb-idb || pipx install fb-idb
           idb --help | head -5
