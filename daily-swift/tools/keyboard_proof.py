@@ -88,7 +88,7 @@ def find(els, *, types=(), label=None):
         if wanted and (el.get("type") or "").lower() not in wanted:
             continue
         if label is not None:
-            text = " ".join(str(el.get(k) or "") for k in ("AXLabel", "AXValue", "title"))
+            text = " ".join(str(el.get(k) or "") for k in ("AXLabel", "AXValue", "title")).strip()
             if not label.search(text):
                 continue
         hits.append(el)
@@ -98,12 +98,12 @@ def find(els, *, types=(), label=None):
 def dismiss_alerts(tag):
     """Systemdialoge (Mikrofon, Spracherkennung) wegtippen."""
     for round_no in range(6):
-        buttons = find(elements(), types=("Button",), label=ALLOW)
-        exact = [b for b in buttons if ALLOW.match((b.get("AXLabel") or "").strip())]
-        if not exact:
+        buttons = [b for b in find(elements(), types=("Button",))
+                   if ALLOW.match((b.get("AXLabel") or "").strip())]
+        if not buttons:
             return
-        print(f"{tag}: Dialog {round_no} — tippe {exact[0].get('AXLabel')!r}", flush=True)
-        tap(exact[0], wait=2.0)
+        print(f"{tag}: Dialog {round_no} — tippe {buttons[0].get('AXLabel')!r}", flush=True)
+        tap(buttons[0], wait=2.5)
 
 
 def keyboard_state(els):
