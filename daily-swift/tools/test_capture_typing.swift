@@ -1,7 +1,9 @@
 import Foundation
 
-// Gleiche Quelle wie die App: CaptureTyping.swift wird mitkompiliert.
-// swiftc -o /tmp/test_capture_typing Daily.swiftpm/CaptureTyping.swift tools/test_capture_typing.swift
+// Gleiche Quelle wie die App: CaptureTyping.swift und CaptureDiagnostics.swift
+// werden mitkompiliert.
+// swiftc -o /tmp/test_capture_typing Daily.swiftpm/CaptureTyping.swift \
+//     Daily.swiftpm/CaptureDiagnostics.swift tools/test_capture_typing.swift
 
 @main
 enum CaptureTypingTests {
@@ -99,4 +101,56 @@ var cleared = CaptureEditorGate()
 cleared.noteFocus(editor: "Käse kaufen", speechNow: "Käse kaufen")
 let empty = cleared.resume(editor: "   ", speechNow: "Käse kaufen und Brot")
 check(empty.text == "" && empty.adoptIntoSpeech, "Leeren gewinnt gegen nachlaufende Partials")
+
+// MARK: - Nachweis für die Statuszeile
+
+check(!KeyboardReadiness.unknown.isReady, "ohne Feld ist nichts bereit")
+check(KeyboardReadiness.unknown.summary.contains("nicht im Baum"),
+      "fehlendes Feld wird benannt")
+
+let ready = KeyboardReadiness(found: true, inWindow: true, editable: true,
+                              focusable: true, firstResponder: false)
+check(ready.isReady, "Fenster + editierbar + fokussierbar reicht der Tastatur")
+check(ready.summary == "Feld: Fenster ✓ editierbar ✓ fokussierbar ✓ Fokus ✗",
+      "Statuszeile zeigt jede Bedingung einzeln")
+
+var noWindow = ready
+noWindow.inWindow = false
+check(!noWindow.isReady, "ohne Fenster kein First Responder")
+
+var notEditable = ready
+notEditable.editable = false
+check(!notEditable.isReady, "nicht editierbar heißt keine Tastatur")
+
+check(AudioReadiness.idle.isSilent, "Ausgangszustand hält keine Route")
+check(AudioReadiness.idle.summary == "Audio: aus · ambient/default",
+      "Mikrofon aus wird als aus gemeldet")
+
+let recording = AudioReadiness(recording: true, engineRunning: true,
+                               category: "playAndRecord", mode: "measurement")
+check(!recording.isSilent, "laufende Aufnahme ist nicht still")
+check(recording.summary == "Audio: an · playAndRecord/measurement",
+      "laufende Aufnahme nennt Kategorie und Modus")
+
+// Mikrofon aus, aber die Aufnahme-Kategorie steht noch: das ist der Fall,
+// den die Zeile auf dem iPad sichtbar machen soll.
+let stuck = AudioReadiness(recording: false, engineRunning: false,
+                           category: "playAndRecord", mode: "measurement",
+                           releaseFailed: true)
+check(!stuck.isSilent, "hängende Record-Kategorie zählt nicht als aus")
+check(stuck.summary.contains("hängt") && stuck.summary.contains("Freigabe abgelehnt"),
+      "hängende Route wird als solche benannt")
+
+let engineStuck = AudioReadiness(recording: false, engineRunning: true,
+                                 category: "ambient", mode: "default")
+check(!engineStuck.isSilent, "laufende Engine zählt nicht als aus")
+
+check(AudioSessionNaming.short("AVAudioSessionCategoryPlayAndRecord") == "playAndRecord",
+      "Kategorie wird auf den kurzen Namen gekürzt")
+check(AudioSessionNaming.short("AVAudioSessionModeMeasurement") == "measurement",
+      "Modus wird auf den kurzen Namen gekürzt")
+check(AudioSessionNaming.short("AVAudioSessionCategoryAmbient") == "ambient",
+      "ambient bleibt ambient")
+check(AudioSessionNaming.short("AVAudioSessionModeDefault") == "default",
+      "default bleibt default")
 }

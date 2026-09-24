@@ -27,6 +27,7 @@ jobs:
         run: |
           swiftc -o /tmp/test_capture_typing \
             daily-swift/Daily.swiftpm/CaptureTyping.swift \
+            daily-swift/Daily.swiftpm/CaptureDiagnostics.swift \
             daily-swift/tools/test_capture_typing.swift
           /tmp/test_capture_typing
 
