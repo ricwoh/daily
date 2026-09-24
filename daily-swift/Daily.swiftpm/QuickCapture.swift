@@ -1503,8 +1503,8 @@ final class CaptureKeyboardTextView: UITextView, UIGestureRecognizerDelegate {
         _ = becomeFirstResponder()
     }
 
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard point(inside: point, with: event), isUserInteractionEnabled, !isHidden, alpha > 0.01 else {
+    override func hitTest(_ location: CGPoint, with event: UIEvent?) -> UIView? {
+        guard point(inside: location, with: event), isUserInteractionEnabled, !isHidden, alpha > 0.01 else {
             return nil
         }
         return self
