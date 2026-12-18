@@ -5,14 +5,32 @@ import AVFoundation
 // MARK: - Schnellerfassung (Mic-Button)
 // Swift Playgrounds braucht NSMicrophoneUsageDescription und NSSpeechRecognitionUsageDescription in den App-Settings.
 
+/// Pegel fürs Wellen-Bild. Eigenes Objekt, damit nur die Welle ~40-mal pro
+/// Sekunde neu zeichnet und nicht das ganze Formular samt Textfeld — sonst
+/// kommt der Tipp ins Feld oft nicht an und die Tastatur bleibt weg.
+@MainActor
+final class AudioLevel: ObservableObject {
+    @Published var value: CGFloat = 0
+}
+
 @MainActor
 final class SpeechManager: ObservableObject {
     @Published var transcript = ""
     @Published var isRecording = false
     @Published var authorized = false
     @Published var micAuthorized = false
-    @Published var level: CGFloat = 0
     @Published var errorMessage: String?
+    let meter = AudioLevel()
+    private var level: CGFloat {
+        get { meter.value }
+        set { meter.value = newValue }
+    }
+    /// Zählt Aufnahmen hoch. Rückrufe einer beendeten Aufnahme (z. B. der
+    /// Abbruch, wenn man ins Textfeld tippt) werden daran erkannt und ignoriert.
+    private var generation = 0
+    /// Sitzung an- und abschalten passiert hier der Reihe nach, damit das
+    /// Abschalten den Main-Thread nicht blockiert, während die Tastatur kommt.
+    private let sessionQueue = DispatchQueue(label: "daily.audio-session")
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -97,7 +115,11 @@ final class SpeechManager: ObservableObject {
         transcript = ""
         errorMessage = nil
         receivedAudioFrames = false
+        generation += 1
+        let current = generation
 
+        // Ein noch laufendes Abschalten der vorigen Sitzung abwarten.
+        sessionQueue.sync {}
         let audioSession = AVAudioSession.sharedInstance()
         do {
             // .default statt .measurement: zuverlässigeres Mikrofon-Routing auf dem iPad
@@ -145,7 +167,7 @@ final class SpeechManager: ObservableObject {
 
             task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, current == self.generation else { return }
                     if let result {
                         self.transcript = result.bestTranscription.formattedString
                     }
@@ -205,13 +227,17 @@ final class SpeechManager: ObservableObject {
         request?.endAudio()
         request = nil
         if cancelTask {
+            // Der Abbruch meldet sich gleich als Fehler zurück — das ist keiner.
+            generation += 1
             task?.cancel()
         }
         task = nil
         isRecording = false
         level = 0
         receivedAudioFrames = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        sessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }
 
@@ -241,22 +267,31 @@ struct QuickCaptureSheet: View {
     @State private var smartTask: Task<Void, Never>?
     @State private var usedSmartCapture = false
     @FocusState private var textFocused: Bool
+    /// Was schon im Feld stand, als das Mikrofon anging. Diktat hängt hinten an
+    /// und überschreibt getippten Text nicht.
+    @State private var dictationBase = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                // Das Textfeld steht ganz oben und das Formular darüber ändert
+                // sich nie. Sonst verschiebt sich die Zelle genau in dem Moment,
+                // in dem man hineintippt, und die Tastatur geht wieder zu.
+                Section("Was hast du auf dem Herzen?") {
+                    TextField("Eingabe…", text: $text, axis: .vertical)
+                        .focused($textFocused)
+                        .lineLimit(3...6)
+                }
+                Section {
+                    MicRow(meter: speech.meter,
+                           isRecording: speech.isRecording,
+                           toggle: toggleMic)
+                }
                 if let error = speech.errorMessage {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.orange)
                             .font(.system(size: 13))
-                    }
-                }
-                if speech.isRecording {
-                    Section {
-                        VoiceWaveView(level: speech.level)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
                     }
                 }
                 if suggestions.count == 1 {
@@ -285,11 +320,6 @@ struct QuickCaptureSheet: View {
                     } footer: {
                         sourceHint
                     }
-                }
-                Section("Was hast du auf dem Herzen?") {
-                    TextField("Eingabe…", text: $text, axis: .vertical)
-                        .focused($textFocused)
-                        .lineLimit(3...6)
                 }
                 if suggestions.count <= 1 {
                     Section("Kategorie") {
@@ -341,7 +371,7 @@ struct QuickCaptureSheet: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            speech.start()
+            startDictation()
         }
         .onChange(of: text) { _, newValue in
             applySuggestion(for: newValue)
@@ -351,14 +381,34 @@ struct QuickCaptureSheet: View {
             smartTask?.cancel()
         }
         .onChange(of: speech.transcript) { _, newValue in
-            if !textFocused {
-                text = newValue
+            guard !textFocused else { return }
+            let spoken = newValue.trimmingCharacters(in: .whitespaces)
+            if dictationBase.isEmpty {
+                text = spoken
+            } else if spoken.isEmpty {
+                text = dictationBase
+            } else {
+                text = dictationBase + " " + spoken
             }
         }
         .onChange(of: textFocused) { _, focused in
             if focused {
                 speech.stop()
             }
+        }
+    }
+
+    private func startDictation() {
+        textFocused = false
+        dictationBase = text.trimmingCharacters(in: .whitespaces)
+        speech.start()
+    }
+
+    private func toggleMic() {
+        if speech.isRecording {
+            speech.stop()
+        } else {
+            startDictation()
         }
     }
 
@@ -524,6 +574,30 @@ struct CapturePreviewRow: View {
             f.dateFormat = "EEEE, d. MMM, HH:mm"
         }
         return f.string(from: date)
+    }
+}
+
+/// Mikrofon-Zeile mit fester Höhe: an oder aus, das Formular springt nicht.
+struct MicRow: View {
+    @ObservedObject var meter: AudioLevel
+    let isRecording: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if isRecording {
+                VoiceWaveView(level: meter.value)
+            } else {
+                Image(systemName: "mic.slash")
+                    .foregroundColor(.secondary)
+                Text("Mikrofon aus")
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button(isRecording ? "Stopp" : "Mikrofon an", action: toggle)
+                .buttonStyle(.borderless)
+        }
+        .frame(height: 48)
     }
 }
 
