@@ -8,7 +8,7 @@ Roher Brainstorming-Ordner. Nicht alles muss umgesetzt werden – wir priorisier
 - [ ] Eigene Kalender-Einträge anlegen
 - [ ] iOS-Kalender lesen (EventKit, read-only erstmal)
 - [ ] Notizen-Bereich (eigene, nicht Apple-Notizen)
-- [ ] KI-Briefing: "Was steht heute an?" – generiert Zusammenfassung
+- [x] KI-Briefing: "Was steht heute an?" – generiert Zusammenfassung (Briefing.swift, Karte auf Heute)
 
 ## Erweiterungen (nach MVP)
 - [ ] Schreibzugriff auf iOS-Kalender

@@ -28,6 +28,8 @@ struct TodayView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 18) {
+                            BriefingCard()
+
                             VStack(alignment: .leading, spacing: 10) {
                                 let dayLabel = store.weather.isEmpty ? "Heute" : store.weather[min(weatherIndex, store.weather.count - 1)].label
                                 let dayEvents = eventsForWeatherIndex(weatherIndex)
