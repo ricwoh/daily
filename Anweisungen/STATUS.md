@@ -228,6 +228,21 @@ Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 - Daten bleiben lokal (Privacy-First)
 - Entwicklung/Test direkt auf dem iPad (Swift Playgrounds + Working Copy), kein Xcode nötig
 
+## Apple-Kalender und Erinnerungen lesen (2026-12-18)
+- Neue Datei `SystemCalendar.swift`: liest über EventKit die heutigen Termine
+  aus dem Apple-Kalender und die bis heute fälligen, offenen Erinnerungen
+  (Überfälliges inklusive). Nur lesen, nichts wird zurückgeschrieben oder in
+  Dailys JSON gespeichert.
+- Berechtigungen `calendars` und `reminders` in `Package.swift` eingetragen.
+  Die iOS-Abfrage erscheint erst, wenn man auf "Zugriff erlauben" tippt.
+- Heute-Ansicht: zwei neue Abschnitte unter dem Tagesplan (nur beim Tag
+  "Heute"). Abgelehnt? Dann ein Hinweis mit Sprung in die Einstellungen.
+- Aktualisiert sich beim Zurückkehren in die App und bei Änderungen in den
+  Apple-Apps.
+- Ungetestet am Gerät (hier läuft kein Swift). Offen: Swift Playgrounds muss
+  aus `.calendars` den seit iOS 17 nötigen "Vollzugriff"-Text erzeugen. Falls
+  nicht, zeigt die Karte statt der iOS-Abfrage eine Fehlermeldung.
+
 ## Benachrichtigungen (2026-12-18)
 - **Morgenbriefing und Termin-Erinnerungen als lokale Benachrichtigungen.**
   Neue Datei `Notifications.swift`, Einstellungen über die Glocke oben rechts

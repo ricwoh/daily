@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RootView: View {
     @StateObject private var store = Store()
+    @StateObject private var systemCalendar = SystemCalendar()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -18,14 +19,21 @@ struct RootView: View {
                 .tabItem { Label("Notizen",  systemImage: "note.text") }
         }
         .environmentObject(store)
+        .environmentObject(systemCalendar)
         .tint(.accent)
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { _, phase in
             // App wird weggelegt oder geschlossen: letzten Stand sofort sichern.
             if phase != .active { store.saveNow() }
-            // Zurück in der App: neu planen, falls die Erlaubnis in den
+            // Zurück in der App: Apple-Kalender und Erinnerungen frisch lesen
+            // (könnten sich inzwischen geändert haben, oder es ist ein neuer Tag)
+            // und Benachrichtigungen neu planen, falls die Erlaubnis in den
             // iOS-Einstellungen geändert wurde.
-            if phase == .active { store.rescheduleNotifications() }
+            if phase == .active {
+                Task { await systemCalendar.reload() }
+                store.rescheduleNotifications()
+            }
         }
+        .task { await systemCalendar.reload() }
     }
 }
