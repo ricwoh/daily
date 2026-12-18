@@ -26,8 +26,13 @@ struct RootView: View {
             // App wird weggelegt oder geschlossen: letzten Stand sofort sichern.
             if phase != .active { store.saveNow() }
             // Zurück in der App: Apple-Kalender und Erinnerungen frisch lesen
-            // (könnten sich inzwischen geändert haben, oder es ist ein neuer Tag).
-            if phase == .active { Task { await systemCalendar.reload() } }
+            // (könnten sich inzwischen geändert haben, oder es ist ein neuer Tag)
+            // und Benachrichtigungen neu planen, falls die Erlaubnis in den
+            // iOS-Einstellungen geändert wurde.
+            if phase == .active {
+                Task { await systemCalendar.reload() }
+                store.rescheduleNotifications()
+            }
         }
         .task { await systemCalendar.reload() }
     }

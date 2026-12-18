@@ -242,3 +242,22 @@ Fokus liegt jetzt auf der App selbst: UI-Funktionen und Spracheingabe.
 - Ungetestet am Gerät (hier läuft kein Swift). Offen: Swift Playgrounds muss
   aus `.calendars` den seit iOS 17 nötigen "Vollzugriff"-Text erzeugen. Falls
   nicht, zeigt die Karte statt der iOS-Abfrage eine Fehlermeldung.
+
+## Benachrichtigungen (2026-12-18)
+- **Morgenbriefing und Termin-Erinnerungen als lokale Benachrichtigungen.**
+  Neue Datei `Notifications.swift`, Einstellungen über die Glocke oben rechts
+  auf dem Heute-Screen. Beides ist anfangs aus; beim ersten Einschalten fragt
+  iOS nach der Erlaubnis.
+- Lokal heißt: das Gerät plant selbst, kein Server, kein Apple-Push-Dienst.
+  Damit braucht es **kein bezahltes Entwicklerkonto** (anders als in ZIEL.md
+  vermutet) — das wäre erst für echte Server-Pushes nötig.
+- Briefing: eine Benachrichtigung pro Wochentag zur gewählten Uhrzeit, mit den
+  Terminen des Tages, wichtigen offenen Aufgaben und offenen flexiblen To-Dos.
+  Der Text wird bei jeder Änderung neu geplant, die App muss morgens nicht laufen.
+- Erinnerungen: X Minuten vor jedem Kalendertermin (Vorlauf wählbar). Weil die
+  Termine nur einen Wochentag und kein Datum haben, wiederholen sie sich
+  wöchentlich — die Erinnerungen genauso.
+- iOS erlaubt maximal 64 geplante Benachrichtigungen pro App: 7 fürs Briefing,
+  der Rest für die als Nächstes anstehenden Termine.
+- Hier lief kein Swift-Compiler; geprüft wird über den iOS-Build in der CI und
+  am iPad.

@@ -31,6 +31,7 @@ final class Store: ObservableObject {
             notes          = Store.demoNotes
             calendarEvents = Store.demoCalendarEvents
         }
+        rescheduleNotifications()
     }
 
     // MARK: - Speichern
@@ -47,7 +48,12 @@ final class Store: ObservableObject {
     private func scheduleSave() {
         saveWorkItem?.cancel()
         let data = snapshot
-        let item = DispatchWorkItem { DailyStorage.save(data) }
+        let item = DispatchWorkItem {
+            DailyStorage.save(data)
+            // Benachrichtigungen enthalten Termine und Aufgaben — mitziehen.
+            DailyNotifications.reschedule(calendarEvents: data.calendarEvents,
+                                          tasks: data.tasks, flexTodos: data.flexTodos)
+        }
         saveWorkItem = item
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5, execute: item)
     }
@@ -58,6 +64,12 @@ final class Store: ObservableObject {
         saveWorkItem?.cancel()
         saveWorkItem = nil
         DailyStorage.save(snapshot)
+    }
+
+    /// Plant Morgenbriefing und Termin-Erinnerungen aus dem aktuellen Stand neu.
+    func rescheduleNotifications() {
+        DailyNotifications.reschedule(calendarEvents: calendarEvents,
+                                      tasks: tasks, flexTodos: flexTodos)
     }
 
     // MARK: - Beispieldaten (nur beim allerersten Start)
