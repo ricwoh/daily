@@ -23,6 +23,9 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             // App wird weggelegt oder geschlossen: letzten Stand sofort sichern.
             if phase != .active { store.saveNow() }
+            // Zurück in der App: neu planen, falls die Erlaubnis in den
+            // iOS-Einstellungen geändert wurde.
+            if phase == .active { store.rescheduleNotifications() }
         }
     }
 }

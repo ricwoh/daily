@@ -7,6 +7,11 @@ import SwiftUI
 
 @main
 struct DailyApp: App {
+    init() {
+        // Benachrichtigungen auch anzeigen, während die App offen ist.
+        NotificationPresenter.shared.install()
+    }
+
     var body: some Scene {
         WindowGroup { RootView() }
     }

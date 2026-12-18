@@ -7,6 +7,7 @@ struct TodayView: View {
     @EnvironmentObject var store: Store
     @State private var weatherIndex = 0
     @State private var showMic = false
+    @State private var showNotificationSettings = false
 
     var body: some View {
         NavigationStack {
@@ -78,7 +79,16 @@ struct TodayView: View {
             .navigationTitle("Heute")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showNotificationSettings = true } label: {
+                        Image(systemName: "bell")
+                    }
+                    .accessibilityLabel("Benachrichtigungen")
+                }
+            }
             .sheet(isPresented: $showMic) { QuickCaptureSheet() }
+            .sheet(isPresented: $showNotificationSettings) { NotificationSettingsView() }
         }
     }
 
