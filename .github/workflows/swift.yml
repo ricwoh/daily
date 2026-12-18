@@ -15,7 +15,7 @@ on:
 
 jobs:
   syntax-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # setup-swift unterstützt ubuntu-latest (26.04) noch nicht
     steps:
       - uses: actions/checkout@v4
       - uses: swift-actions/setup-swift@v2
