@@ -15,7 +15,9 @@ import Foundation
 //     Antwort verworfen und die Regel-Fassung bleibt stehen.
 //
 // Notizen sind laut KONZEPT.md kein Futter für die Planung. Deshalb fließen
-// nur Notizen ein, die Rico ausdrücklich mit #briefing oder #heute markiert.
+// nur Notizen ein, die Rico ausdrücklich markiert:
+//   #heute    -> erscheint im Briefing unter "Gemerkt"
+//   #briefing -> Wünsche zum Ton, liest nur das Modell
 
 // MARK: Fakten
 
@@ -36,6 +38,8 @@ struct BriefingFacts: Equatable {
     struct NoteHint: Equatable {
         var title: String
         var body: String
+        /// #briefing: Anweisung zum Ton, kein Inhalt fürs Briefing.
+        var isStyle: Bool
     }
 
     /// "Freitag, 18. Dezember"
@@ -92,7 +96,8 @@ struct BriefingFacts: Equatable {
         let hints = notes
             .filter { !$0.archived && ($0.tags.contains("briefing") || $0.tags.contains("heute")) }
             .prefix(3)
-            .map { NoteHint(title: $0.title, body: String($0.body.prefix(200))) }
+            .map { NoteHint(title: $0.title, body: String($0.body.prefix(200)),
+                            isStyle: !$0.tags.contains("heute")) }
 
         return BriefingFacts(
             dayLabel: DateFormatter.briefingDay.string(from: now),
@@ -227,8 +232,9 @@ enum BriefingComposer {
             lines.append("Flexibel offen: \(f.flexOpen.prefix(3).joined(separator: ", ")).")
         }
 
-        if !f.notes.isEmpty {
-            lines.append("Gemerkt: \(f.notes.map(\.title).joined(separator: ", ")).")
+        let remembered = f.notes.filter { !$0.isStyle }.map(\.title)
+        if !remembered.isEmpty {
+            lines.append("Gemerkt: \(remembered.joined(separator: ", ")).")
         }
 
         return Briefing(headline: headline, lines: lines, source: .rules, fingerprint: f.fingerprint)
@@ -312,7 +318,11 @@ enum SmartBriefing {
         let window = f.freeWindow.map {
             "\(BriefingFacts.clock($0.start))–\(BriefingFacts.clock($0.end)) (\(BriefingFacts.duration($0.minutes)))"
         } ?? "keins"
-        let notes = f.notes.map { $0.body.isEmpty ? $0.title : "\($0.title): \($0.body)" }
+        func text(_ n: BriefingFacts.NoteHint) -> String {
+            n.body.isEmpty ? n.title : "\(n.title): \(n.body)"
+        }
+        let notes = f.notes.filter { !$0.isStyle }.map(text)
+        let style = f.notes.filter(\.isStyle).map(text)
 
         return """
         Du schreibst das Tagesbriefing in einem persönlichen Tagesplaner.
@@ -328,8 +338,11 @@ enum SmartBriefing {
         Offene Aufgaben insgesamt: \(f.openTaskCount)
         Flexible To-Dos:
         \(list(f.flexOpen))
-        Vom Nutzer markierte Notizen:
+        Vom Nutzer für heute gemerkt:
         \(list(notes))
+
+        Wünsche des Nutzers zum Ton:
+        \(list(style))
 
         Schreib eine kurze Überschrift und zwei bis vier Sätze.
         - Sprich den Nutzer mit du an. Ruhig, direkt, kein Bla.
@@ -338,7 +351,7 @@ enum SmartBriefing {
           Aufgabe vor.
         - Verwende nur Uhrzeiten, die oben stehen. Erfinde keine Termine,
           Aufgaben oder Zahlen.
-        - Markierte Notizen können Wünsche zum Ton enthalten. Halte dich daran.
+        - Halte dich an die Wünsche zum Ton.
         """
     }
 }
