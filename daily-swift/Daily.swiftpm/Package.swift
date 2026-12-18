@@ -32,7 +32,9 @@ let package = Package(
             ],
             capabilities: [
                 .microphone(purposeString: "Daily nutzt das Mikrofon, um deine Spracheingaben aufzunehmen."),
-                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um.")
+                .speechRecognition(purposeString: "Daily wandelt deine Spracheingaben in Text um."),
+                .calendars(purposeString: "Daily zeigt deine Termine aus dem Apple-Kalender im Tagesplan an."),
+                .reminders(purposeString: "Daily zeigt deine heute fälligen Erinnerungen im Tagesplan an.")
             ]
         )
     ],

@@ -5,6 +5,7 @@ import UIKit
 
 struct TodayView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var systemCalendar: SystemCalendar
     @State private var weatherIndex = 0
     @State private var showMic = false
 
@@ -46,6 +47,11 @@ struct TodayView: View {
                                     }
                                 }
                                 .background(Color.bgElev).cornerRadius(12)
+                            }
+
+                            // Apple-Kalender + Erinnerungen: nur für heute.
+                            if weatherIndex == 0 {
+                                AppleTodaySection()
                             }
 
                             SectionHeader("Flexibel heute")
@@ -308,6 +314,212 @@ struct FlexRow: View {
         }
         .padding(.vertical, 11).padding(.horizontal, 14)
         .contentShape(Rectangle())
+        .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
+    }
+}
+
+// MARK: - Apple-Kalender und Erinnerungen (heute)
+
+struct AppleTodaySection: View {
+    @EnvironmentObject var systemCalendar: SystemCalendar
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if systemCalendar.needsPermission {
+                connectCard
+            }
+
+            if systemCalendar.eventAccess == .granted {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeader("Apple-Kalender · heute")
+                    VStack(spacing: 0) {
+                        if systemCalendar.todayEvents.isEmpty {
+                            emptyRow("Keine Termine im Apple-Kalender")
+                        } else {
+                            ForEach(systemCalendar.todayEvents) { ev in SystemEventRow(ev: ev) }
+                        }
+                    }
+                    .background(Color.bgElev).cornerRadius(12)
+                }
+            }
+
+            if systemCalendar.reminderAccess == .granted {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeader("Erinnerungen · heute fällig")
+                    VStack(spacing: 0) {
+                        if systemCalendar.todayReminders.isEmpty {
+                            emptyRow("Keine fälligen Erinnerungen")
+                        } else {
+                            ForEach(systemCalendar.todayReminders) { r in SystemReminderRow(reminder: r) }
+                        }
+                    }
+                    .background(Color.bgElev).cornerRadius(12)
+                }
+            }
+
+            if systemCalendar.anyDenied && !systemCalendar.needsPermission {
+                deniedHint
+            }
+        }
+    }
+
+    private func emptyRow(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 14))
+            .foregroundColor(.text2)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Erster Kontakt: erklärt kurz, was passiert, bevor iOS fragt.
+    private var connectCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "calendar.badge.checkmark")
+                    .font(.system(size: 18)).foregroundColor(.accent)
+                    .frame(width: 34, height: 34).background(Color.accentSoft).cornerRadius(8)
+                Text("Kalender & Erinnerungen verbinden")
+                    .font(.system(size: 15.5, weight: .semibold))
+            }
+            Text("Daily liest deine heutigen Termine und fälligen Erinnerungen aus den Apple-Apps. Nur lesen, nichts wird geändert oder gespeichert.")
+                .font(.system(size: 13)).foregroundColor(.text2)
+            if let err = systemCalendar.requestError {
+                Text("iOS hat die Abfrage abgelehnt: \(err)")
+                    .font(.system(size: 12)).foregroundColor(.redA)
+            }
+            Button {
+                Task { await systemCalendar.requestAccess() }
+            } label: {
+                Text("Zugriff erlauben")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.bg)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color.accent)
+                    .cornerRadius(10)
+            }
+        }
+        .padding(14)
+        .background(Color.bgElev).cornerRadius(14)
+    }
+
+    /// iOS fragt nur einmal. Danach geht es nur noch über die Einstellungen.
+    private var deniedHint: some View {
+        let what: String
+        switch (systemCalendar.eventAccess == .denied, systemCalendar.reminderAccess == .denied) {
+        case (true, true): what = "Kalender und Erinnerungen"
+        case (true, false): what = "Kalender"
+        default: what = "Erinnerungen"
+        }
+        return Button {
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.fill").font(.system(size: 12))
+                Text("Kein Zugriff auf \(what). In den Einstellungen erlauben")
+                    .font(.system(size: 12.5))
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 11))
+            }
+            .foregroundColor(.text2)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Color.bgElev).cornerRadius(12)
+        }
+    }
+}
+
+struct SystemEventRow: View {
+    let ev: SystemEvent
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private var timeLabel: String {
+        if ev.isAllDay { return "ganzt." }
+        // Begann gestern (z. B. Nachtschicht): statt Uhrzeit von gestern "seit".
+        if ev.start < Calendar.current.startOfDay(for: Date()) { return "seit" }
+        return Self.timeFormat.string(from: ev.start)
+    }
+
+    private var metaLabel: String {
+        var parts: [String] = []
+        if !ev.isAllDay { parts.append("bis \(Self.timeFormat.string(from: ev.end))") }
+        if let loc = ev.location { parts.append(loc) }
+        parts.append(ev.calendarTitle)
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Text(timeLabel)
+                .font(.system(size: 12)).foregroundColor(.text2)
+                .frame(width: 46, alignment: .trailing)
+            Circle().fill(ev.color).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ev.title)
+                    .font(.system(size: 14, weight: .medium))
+                Text(metaLabel)
+                    .font(.system(size: 11.5)).foregroundColor(.text2)
+                    .lineLimit(1)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 9).padding(.horizontal, 14)
+        .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
+    }
+}
+
+struct SystemReminderRow: View {
+    let reminder: SystemReminder
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "EEE d. MMM"
+        return f
+    }()
+
+    private var metaLabel: String {
+        var parts: [String] = []
+        if let due = reminder.due {
+            if reminder.isOverdue {
+                parts.append("überfällig seit \(Self.dayFormat.string(from: due))")
+            } else if reminder.hasTime {
+                parts.append(Self.timeFormat.string(from: due))
+            } else {
+                parts.append("heute")
+            }
+        }
+        parts.append(reminder.listTitle)
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().stroke(reminder.color, lineWidth: 1.5)
+                .frame(width: 22, height: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(reminder.title)
+                    .font(.system(size: 15.5, weight: .medium))
+                Text(metaLabel)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(reminder.isOverdue ? .redA : .text2)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 11).padding(.horizontal, 14)
         .overlay(Divider().background(Color.text3.opacity(0.4)), alignment: .bottom)
     }
 }
