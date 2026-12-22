@@ -1,0 +1,170 @@
+# iOS-Build + Veroeffentlichung fuer SideStore
+#
+# Ablauf:
+#   build-unsigned    (macOS)  baut Daily.swiftpm fuer echte iPhones OHNE Signierung,
+#                              setzt Version/Build-Nummer und packt eine .ipa.
+#   publish-sidestore (Linux)  erstellt ein GitHub Release mit der .ipa und
+#                              aktualisiert sidestore/source.json auf main.
+#
+# Ausloeser:
+#   - Push auf main, wenn sich App-Code oder dieser Workflow aendert -> Build + Release
+#   - Pull Request auf main                                         -> nur Build (Test)
+#   - manuell (Actions > iOS Release > Run workflow)                -> Build + Release
+#
+# Spaeter TestFlight: einen Job "build-signed-testflight" neben build-unsigned
+# stellen (Zertifikat + Profil aus Secrets, xcodebuild archive/exportArchive,
+# Upload mit altool/fastlane). Der App-Code bleibt gleich.
+
+name: iOS Release
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "daily-swift/**"
+      - ".github/workflows/ios-release.yml"
+      - "scripts/update_source.py"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "daily-swift/**"
+      - ".github/workflows/ios-release.yml"
+      - "scripts/update_source.py"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  APP_NAME: Daily
+  PACKAGE_DIR: daily-swift/Daily.swiftpm
+
+jobs:
+  build-unsigned:
+    runs-on: macos-26
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode waehlen (neueste stabile)
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Xcode-Version anzeigen
+        run: xcodebuild -version
+
+      - name: Build fuer iOS-Geraete (ohne Signierung)
+        working-directory: ${{ env.PACKAGE_DIR }}
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -scheme "$APP_NAME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Build-Log hochladen (nur bei Fehler)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+
+      - name: .app finden
+        id: app
+        run: |
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -type d -name "*.app" -path "*-iphoneos/*" | head -1)
+          if [ -z "$APP" ]; then
+            echo "Keine .app gefunden"; find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 3; exit 1
+          fi
+          echo "path=$APP" >> "$GITHUB_OUTPUT"
+          /usr/libexec/PlistBuddy -c Print "$APP/Info.plist"
+
+      - name: Version setzen (Basis aus Package.swift + Laufnummer)
+        id: version
+        env:
+          APP: ${{ steps.app.outputs.path }}
+        run: |
+          BASE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=${{ github.run_number }}
+          VERSION="$BASE.$BUILD"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$APP/Info.plist"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION (Build $BUILD)"
+
+      - name: .ipa packen
+        env:
+          APP: ${{ steps.app.outputs.path }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$GITHUB_WORKSPACE/$APP_NAME.ipa" Payload
+          ls -l "$GITHUB_WORKSPACE/$APP_NAME.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: ${{ env.APP_NAME }}.ipa
+          retention-days: 14
+
+  publish-sidestore:
+    needs: build-unsigned
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-sidestore
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build-unsigned.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipa
+
+      - name: GitHub Release erstellen
+        run: |
+          gh release create "v$VERSION" "$APP_NAME.ipa" \
+            --title "$APP_NAME $VERSION" \
+            --notes "Automatischer Build aus ${GITHUB_SHA::7}: $(git log -1 --pretty=%s)" \
+            --target "$GITHUB_SHA"
+
+      - name: SideStore-Quelle aktualisieren
+        run: |
+          unzip -q "$APP_NAME.ipa" -d "$RUNNER_TEMP/unpacked"
+          APP=$(find "$RUNNER_TEMP/unpacked/Payload" -maxdepth 1 -name "*.app" | head -1)
+          python3 scripts/update_source.py \
+            --app "$APP" \
+            --ipa "$APP_NAME.ipa" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v$VERSION/$APP_NAME.ipa" \
+            --icon "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/${PACKAGE_DIR}/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" \
+            --notes "$(git log -1 --pretty=%s)" \
+            --source sidestore/source.json
+
+      - name: source.json auf main committen
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sidestore/source.json
+          git commit -m "SideStore-Quelle: $APP_NAME $VERSION [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
