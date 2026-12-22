@@ -98,6 +98,16 @@ jobs:
           VERSION="$BASE.$BUILD"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$APP/Info.plist"
+          # Package.swift (AppleProductTypes) erzeugt nur die alten Kalender-/Erinnerungs-
+          # Schluessel. requestFullAccessTo... braucht ab iOS 17 die FullAccess-Varianten.
+          PL="$APP/Info.plist"
+          for KIND in Calendars Reminders; do
+            if TEXT=$(/usr/libexec/PlistBuddy -c "Print :NS${KIND}UsageDescription" "$PL" 2>/dev/null) \
+               && ! /usr/libexec/PlistBuddy -c "Print :NS${KIND}FullAccessUsageDescription" "$PL" >/dev/null 2>&1; then
+              plutil -insert "NS${KIND}FullAccessUsageDescription" -string "$TEXT" "$PL"
+            fi
+          done
+          /usr/libexec/PlistBuddy -c Print "$PL" | grep -E "Version|UsageDescription"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version $VERSION (Build $BUILD)"
 

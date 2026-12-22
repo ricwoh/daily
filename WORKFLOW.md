@@ -36,7 +36,9 @@ auf dem iPhone installiert. Diese Datei ist die Referenz für spätere Sessions.
 - **Bundle-ID** `com.ricwoh.daily` in `Package.swift`. SideStore hängt beim
   Signieren die Team-ID an, die installierte App hat also eine andere ID.
 - **Version**: Basis `displayVersion` aus `Package.swift` + Laufnummer des
-  Workflows, z. B. `1.0.7` (Build `7`). Die Info.plist wird nach dem Build gepatcht.
+  Workflows, z. B. `1.0.7` (Build `7`). Die Info.plist wird nach dem Build gepatcht,
+  dabei werden auch `NSCalendarsFullAccessUsageDescription` und
+  `NSRemindersFullAccessUsageDescription` ergänzt (Package.swift kann die nicht).
 - **Auslöser**: nur bei Änderungen unter `daily-swift/`, am Workflow oder am
   Quellen-Skript. Doku-Änderungen bauen nicht.
 
