@@ -187,6 +187,7 @@ struct AddNoteSheet: View {
                     TextEditor(text: $body_).frame(minHeight: 160)
                 }
             }
+            .tagSuggestions(for: $title, $body_)
             .navigationTitle("Neue Notiz")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
@@ -217,6 +218,7 @@ struct NoteEditorSheet: View {
                     TextEditor(text: $draft.body).frame(minHeight: 200)
                 }
             }
+            .tagSuggestions(for: $draft.title, $draft.body)
             .navigationTitle("Notiz bearbeiten")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

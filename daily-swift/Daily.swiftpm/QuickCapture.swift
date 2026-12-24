@@ -351,6 +351,7 @@ struct QuickCaptureSheet: View {
                     }
                 }
             }
+            .tagSuggestions(for: $text, enabled: type == .note && suggestions.count <= 1)
             .navigationTitle("Schnellerfassung")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
