@@ -1,10 +1,7 @@
 # CI für die Daily-App (Swift-Playgrounds-Paket unter daily-swift/Daily.swiftpm)
 #
-# Zwei Jobs:
-#  - syntax-check: schneller Syntax-Test auf Linux (kostenlos), läuft bei jedem Push.
-#                  Fängt Tippfehler/Syntaxfehler ab, BEVOR sie aufs iPad gepullt werden.
-#  - build-ios:    echter iOS-Build auf macOS, läuft nur bei Pull Requests auf main
-#                  (macOS-Runner verbrauchen 10x so viele Actions-Minuten, deshalb sparsam).
+# syntax-check: schneller Syntax-Test auf Linux, läuft bei jedem Push.
+# Der echte iOS-Build (macOS) liegt in ios-release.yml.
 
 name: Swift
 
@@ -24,16 +21,3 @@ jobs:
           swift-version: "5.10"
       - name: Syntax-Check aller Swift-Dateien
         run: swiftc -parse daily-swift/Daily.swiftpm/*.swift
-
-  build-ios:
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build für iOS-Simulator
-        working-directory: daily-swift/Daily.swiftpm
-        run: |
-          xcodebuild build \
-            -scheme Daily \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO

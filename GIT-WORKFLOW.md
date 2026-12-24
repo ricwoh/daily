@@ -1,7 +1,7 @@
 # Git-Workflow für Daily
 
 Diese Datei erklärt, wie wir an der Daily-App zusammenarbeiten — verständlich,
-ohne Vorwissen. Repo: **github.com/ricwoh/daily** (privat).
+ohne Vorwissen. Repo: **github.com/ricwoh/daily** (öffentlich). Build und Installation aufs iPhone: siehe WORKFLOW.md.
 
 ## Das Grundprinzip
 

@@ -16,6 +16,7 @@ let package = Package(
         .iOSApplication(
             name: "Daily",
             targets: ["AppModule"],
+            bundleIdentifier: "com.ricwoh.daily",
             displayVersion: "1.0",
             bundleVersion: "1",
             appIcon: .asset("AppIcon"),
