@@ -9,6 +9,15 @@
       "bundleIdentifier": "com.ricwoh.daily",
       "versions": [
         {
+          "version": "1.0.11",
+          "buildVersion": "11",
+          "date": "2026-12-24T16:28:47+00:00",
+          "localizedDescription": "Merge pull request #23 from ricwoh/claude/project-thread-n6d51t",
+          "downloadURL": "https://github.com/ricwoh/daily/releases/download/v1.0.11/Daily.ipa",
+          "size": 2684973,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.0.9",
           "buildVersion": "9",
           "date": "2026-12-24T16:08:57+00:00",
