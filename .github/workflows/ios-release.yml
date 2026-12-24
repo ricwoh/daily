@@ -46,7 +46,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Xcode waehlen (neueste stabile)
         uses: maxim-lobanov/setup-xcode@v1
@@ -73,7 +73,7 @@ jobs:
 
       - name: Build-Log hochladen (nur bei Fehler)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: xcodebuild-log
           path: ${{ runner.temp }}/xcodebuild.log
@@ -121,7 +121,7 @@ jobs:
           zip -qry "$GITHUB_WORKSPACE/$APP_NAME.ipa" Payload
           ls -l "$GITHUB_WORKSPACE/$APP_NAME.ipa"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ipa
           path: ${{ env.APP_NAME }}.ipa
@@ -140,11 +140,11 @@ jobs:
       VERSION: ${{ needs.build-unsigned.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           name: ipa
 
