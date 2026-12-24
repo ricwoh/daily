@@ -21,7 +21,7 @@ auf dem iPhone installiert. Diese Datei ist die Referenz für spätere Sessions.
 
 ## Dateien
 
-- `.github/workflows/ios-release.yml`: Build (`build-unsigned`, macOS 26) und
+- `.github/workflows/ios-release.yml`: Build (`build-unsigned`, macOS 15 mit neuestem Xcode) und
   Veröffentlichung (`publish-sidestore`, Linux).
 - `.github/workflows/swift.yml`: schneller Syntax-Check auf Linux bei jedem Push.
 - `scripts/update_source.py`: schreibt `sidestore/source.json` aus der
