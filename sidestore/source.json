@@ -1,0 +1,41 @@
+{
+  "name": "Daily",
+  "subtitle": "Ricos Tagesplaner",
+  "website": "https://github.com/ricwoh/daily",
+  "tintColor": "#F28C28",
+  "news": [],
+  "apps": [
+    {
+      "bundleIdentifier": "com.ricwoh.daily",
+      "versions": [
+        {
+          "version": "1.0.9",
+          "buildVersion": "9",
+          "date": "2026-12-24T16:08:57+00:00",
+          "localizedDescription": "Merge pull request #22 from ricwoh/claude/project-thread-smuuw1",
+          "downloadURL": "https://github.com/ricwoh/daily/releases/download/v1.0.9/Daily.ipa",
+          "size": 2673204,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "name": "Daily",
+      "developerName": "Rico",
+      "subtitle": "Kalender, To-Dos, Notizen",
+      "localizedDescription": "Kalender, To-Dos und Notizen in einer App, per Sprache bedienbar.",
+      "iconURL": "https://raw.githubusercontent.com/ricwoh/daily/main/daily-swift/Daily.swiftpm/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#F28C28",
+      "category": "productivity",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCalendarsFullAccessUsageDescription": "Daily zeigt deine Termine aus dem Apple-Kalender im Tagesplan an.",
+          "NSCalendarsUsageDescription": "Daily zeigt deine Termine aus dem Apple-Kalender im Tagesplan an.",
+          "NSMicrophoneUsageDescription": "Daily nutzt das Mikrofon, um deine Spracheingaben aufzunehmen.",
+          "NSRemindersFullAccessUsageDescription": "Daily zeigt deine heute fälligen Erinnerungen im Tagesplan an.",
+          "NSRemindersUsageDescription": "Daily zeigt deine heute fälligen Erinnerungen im Tagesplan an.",
+          "NSSpeechRecognitionUsageDescription": "Daily wandelt deine Spracheingaben in Text um."
+        }
+      }
+    }
+  ]
+}
