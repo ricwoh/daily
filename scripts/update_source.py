@@ -83,6 +83,7 @@ def main() -> None:
                         and v.get("buildVersion") == build)]
     app["versions"] = ([entry] + versions)[:MAX_VERSIONS]
 
+    os.makedirs(os.path.dirname(args.source) or ".", exist_ok=True)
     with open(args.source, "w") as f:
         json.dump(source, f, indent=2, ensure_ascii=False)
         f.write("\n")
