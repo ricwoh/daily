@@ -21,7 +21,7 @@ auf dem iPhone installiert. Diese Datei ist die Referenz für spätere Sessions.
 
 ## Dateien
 
-- `.github/workflows/ios-release.yml`: Build (`build-unsigned`, macOS 15 mit neuestem Xcode) und
+- `.github/workflows/ios-release.yml`: Build (`build-unsigned`, macOS 26 Intel) und
   Veröffentlichung (`publish-sidestore`, Linux).
 - `.github/workflows/swift.yml`: schneller Syntax-Check auf Linux bei jedem Push.
 - `scripts/update_source.py`: schreibt `sidestore/source.json` aus der
@@ -39,6 +39,7 @@ auf dem iPhone installiert. Diese Datei ist die Referenz für spätere Sessions.
   Workflows, z. B. `1.0.7` (Build `7`). Die Info.plist wird nach dem Build gepatcht,
   dabei werden auch `NSCalendarsFullAccessUsageDescription` und
   `NSRemindersFullAccessUsageDescription` ergänzt (Package.swift kann die nicht).
+- **Runner** `macos-26-intel` (x64): Die Arm64-Macs (`macos-26`, `macos-15`) wurden im Dezember 2026 mehrfach wegen Kapazitätsengpass nicht zugeteilt. Intel ist ein eigener Pool, für öffentliche Repos ebenfalls kostenlos.
 - **Auslöser**: nur bei Änderungen unter `daily-swift/`, am Workflow oder am
   Quellen-Skript. Doku-Änderungen bauen nicht.
 
