@@ -14,7 +14,7 @@ import Foundation
 //     nennt es eine Uhrzeit, die in den Fakten nicht vorkommt, wird seine
 //     Antwort verworfen und die Regel-Fassung bleibt stehen.
 //
-// Notizen sind laut KONZEPT.md kein Futter für die Planung. Deshalb fließen
+// Notizen sind laut docs/agents/PROJECT.md kein Futter für die Planung. Deshalb fließen
 // nur Notizen ein, die Rico ausdrücklich markiert:
 //   #heute    -> erscheint im Briefing unter "Gemerkt"
 //   #briefing -> Wünsche zum Ton, liest nur das Modell

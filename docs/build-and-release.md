@@ -1,7 +1,6 @@
 # Build- und Installations-Workflow (ohne Mac)
 
-Rico hat keinen Mac. Die App wird von GitHub Actions gebaut und per SideStore
-auf dem iPhone installiert. Diese Datei ist die Referenz für spätere Sessions.
+Ohne Mac: GitHub Actions baut die App, SideStore installiert sie auf dem iPhone.
 
 ## Ablauf
 
@@ -61,7 +60,7 @@ Zertifikat und Provisioning-Profil als Secrets, `xcodebuild archive` +
 `-exportArchive`, Upload per `xcrun altool` oder fastlane. Der App-Code ändert
 sich nicht.
 
-## Einmalige Einrichtung am iPhone (Arch-Laptop)
+## Einmalige Einrichtung am iPhone (von einem Arch-Linux-Rechner aus)
 
 Zweite Apple-ID nur für SideStore/iloader, am iPhone bleibt die Haupt-ID angemeldet.
 

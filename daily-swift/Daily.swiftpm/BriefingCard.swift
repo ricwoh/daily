@@ -4,7 +4,7 @@ import SwiftUI
 //
 // Zeigt sofort die Regel-Fassung. Kann das Gerät Apple Intelligence, wird sie
 // kurz darauf leise durch die umformulierte Fassung ersetzt — ohne Badge,
-// wie in KONZEPT.md festgelegt.
+// wie in docs/agents/PROJECT.md festgelegt.
 
 struct BriefingCard: View {
     @EnvironmentObject var store: Store

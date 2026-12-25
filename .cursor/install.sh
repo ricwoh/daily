@@ -6,11 +6,11 @@
 # CI (.github/workflows/swift.yml, Job "syntax-check") nutzt. Damit lässt sich
 # der schnelle Syntax-Check
 #
-#     swiftc -parse daily-swift/Daily.swiftpm/Sources/*.swift
+#     swiftc -parse daily-swift/Daily.swiftpm/*.swift
 #
 # lokal ausführen, bevor Änderungen aufs iPad gepullt werden.
 #
-# Der volle iOS-Build (Job "build-ios") braucht macOS/Xcode und läuft nur auf
+# Der volle iOS-Build (Workflow "iOS Release") braucht macOS/Xcode und läuft nur auf
 # den macOS-Runnern von GitHub — auf Linux nicht möglich (und nicht nötig).
 
 set -euo pipefail
@@ -63,4 +63,4 @@ echo "==> Installierte Version:"
 swift --version
 
 echo "==> Fertig. Syntax-Check läuft mit:"
-echo "    swiftc -parse daily-swift/Daily.swiftpm/Sources/*.swift"
+echo "    swiftc -parse daily-swift/Daily.swiftpm/*.swift"
