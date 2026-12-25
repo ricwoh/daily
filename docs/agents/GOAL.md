@@ -1,22 +1,22 @@
-# Ziel
+# Goal
 
-Eine native App als persönlicher Tagesplaner für eine Person: Tagesplan, eigener Kalender,
-Aufgaben, Notizen und Briefing an einem Ort. Die Daten bleiben auf dem Gerät.
+A native app as a personal day planner for one person: day plan, own calendar,
+tasks, notes and briefing in one place. The data stays on the device.
 
-## Leitbild
+## Guiding picture
 
-- Der ganze Tag ist in Blöcken geplant, auch Freizeit. Kein Moment ohne Plan.
-- Beim Öffnen steht der Tag schon fertig. Korrigieren geht mit zwei, drei Tipps.
-- Wetter mit Kleidungsempfehlung oben.
-- Schnell erfassen per Stimme oder Tippen; die App macht daraus Termin, Aufgabe oder Notiz.
-- Regeln planen den normalen Tag (Wochenroutine, feste Termine, offene Aufgaben in freie
-  Lücken). KI greift nur bei Abweichungen ein und lernt aus Korrekturen.
-- Notizen sind ein eigener Notizblock, kein Futter für die Planung.
-- Apple-Kalender und -Erinnerungen werden nur gelesen.
+- The whole day is planned in blocks, free time too. No moment without a plan.
+- When you open it, the day is already there. Correcting takes two or three taps.
+- Weather with a clothing tip at the top.
+- Capture quickly by voice or typing; the app turns it into an appointment, task or note.
+- Rules plan the normal day (weekly routine, fixed appointments, open tasks in free
+  gaps). AI only steps in for deviations and learns from corrections.
+- Notes are a notepad of their own, not material for planning.
+- Apple Calendar and Reminders are only read.
 
-## Gehört nicht dazu
+## Not part of it
 
-- Web-App oder Chat-Bot als Ersatz für die App, andere Plattformen als iOS/iPadOS.
-- Fremde Cloud-Dienste für die Daten, Mehrbenutzer, Teilen.
-- Automatisierungsdienste wie Make oder Zapier.
-- Laufende Kosten (ein bezahltes Entwicklerkonto erst, wenn die App täglich genutzt wird).
+- Web app or chat bot as a replacement for the app, platforms other than iOS/iPadOS.
+- Third-party cloud services for the data, multiple users, sharing.
+- Automation services such as Make or Zapier.
+- Running costs (a paid developer account only once the app is used daily).

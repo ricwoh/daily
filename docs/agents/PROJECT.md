@@ -1,55 +1,55 @@
-# Aufbau und Entscheidungen
+# Structure and decisions
 
-## Aufbau (`daily-swift/Daily.swiftpm/`)
+## Structure (`daily-swift/Daily.swiftpm/`)
 
-| Bereich | Dateien |
+| Area | Files |
 |---|---|
-| Einstieg, Tabs | `DailyApp`, `RootView`, `Theme` |
-| Daten | `Models`, `Store`, `Persistence` |
-| Ansichten | `TodayView`, `CalendarView`, `TimeboxPrototypeView`, `TasksView`, `NotesView` |
-| Schnellerfassung | `QuickCapture`, `CaptureClassifier`, `LanguageTools`, `SmartCapture` |
-| Briefing, Mitteilungen | `Briefing`, `BriefingCard`, `Notifications` |
-| Apple-Kalender | `SystemCalendar` |
-| Notiz-Tags | `TagCompletion`, `TagSuggestions` |
+| Entry point, tabs | `DailyApp`, `RootView`, `Theme` |
+| Data | `Models`, `Store`, `Persistence` |
+| Views | `TodayView`, `CalendarView`, `TimeboxPrototypeView`, `TasksView`, `NotesView` |
+| Quick capture | `QuickCapture`, `CaptureClassifier`, `LanguageTools`, `SmartCapture` |
+| Briefing, notifications | `Briefing`, `BriefingCard`, `Notifications` |
+| Apple Calendar | `SystemCalendar` |
+| Note tags | `TagCompletion`, `TagSuggestions` |
 
-## Entscheidungen
+## Decisions
 
-- **Nur nativ für iOS/iPadOS.** Web-Prototyp und Flutter-Versuch sind entfernt.
-- **Regeln zuerst, KI als Zugabe.** Erfassung und Briefing funktionieren ohne Modell und
-  offline. Apple Intelligence formuliert oder zerlegt nur, wenn das Gerät es kann
-  (`canImport`, `@available`, Verfügbarkeitsprüfung). Nennt das Modell eine Uhrzeit, die nicht
-  in den Fakten steht, wird seine Antwort verworfen.
-- **Briefing und Notizen:** Nur `#heute` (Inhalt) und `#briefing` (Tonfall) fließen ein.
-- **Kein sichtbares „KI war hier“** in der Oberfläche.
-- **Speichern** als `daily-data.json` im Documents-Ordner der App. Eine unlesbare Datei wird
-  beiseitegelegt, nicht gelöscht. Wetter wird nicht gespeichert.
-- **Apple-Daten** werden bei jedem Öffnen frisch gelesen, nie gespeichert oder verändert.
-- **Mitteilungen** plant das Gerät selbst; iOS erlaubt höchstens 64 geplante je App.
-- **Spracherkennung bleibt Apple Speech** (Deutsch, zeigt Text schon beim Sprechen).
-  Desertant Voz verworfen: kein Live-Text, großer Download, Nutzungs-Telemetrie.
-- **Geräte-Abgleich (geparkt):** Falls, dann zuerst direkt zwischen den Geräten
-  (Multipeer Connectivity). Konflikt: neuerer Eintrag gewinnt, älterer bleibt als Kopie.
-  iCloud geht mit kostenloser Apple-ID nicht.
+- **Native for iOS/iPadOS only.** Web prototype and Flutter attempt are removed.
+- **Rules first, AI as an extra.** Capture and briefing work without a model and
+  offline. Apple Intelligence only words or splits things when the device can
+  (`canImport`, `@available`, availability check). If the model names a time that is not
+  in the facts, its answer is thrown away.
+- **Briefing and notes:** only `#heute` (content) and `#briefing` (tone) flow in.
+- **No visible "AI was here"** in the interface.
+- **Saving** as `daily-data.json` in the app's Documents folder. An unreadable file is
+  put aside, not deleted. Weather is not saved.
+- **Apple data** is read fresh every time the app opens, never saved or changed.
+- **Notifications** are scheduled by the device itself; iOS allows at most 64 scheduled per app.
+- **Speech recognition stays Apple Speech** (German, shows text while you speak).
+  Desertant Voz rejected: no live text, large download, usage telemetry.
+- **Device sync (parked):** if at all, first directly between the devices
+  (Multipeer Connectivity). Conflict: the newer entry wins, the older one stays as a copy.
+  iCloud does not work with a free Apple ID.
 
-## Stolperfallen
+## Pitfalls
 
-- Mikrofon und Spracherkennung sind **zwei getrennte Erlaubnisse**; beide vor dem Start der
-  Aufnahme anfragen, sonst läuft sie stumm.
-- Der Mikrofon-Knopf hat nur eine Geste. Zusätzlicher Long-Press hat den Tipp verschluckt.
-- `id` in gespeicherten Modellen muss `var` sein, sonst vergibt das Laden neue IDs.
-- Kalendertermine haben nur einen Wochentag (`day`, 0 = Montag), kein Datum.
-- Die Info.plist wird im Workflow nachgepatcht (Vollzugriff-Texte für Kalender und
-  Erinnerungen); in Swift Playgrounds fehlt dieser Schritt.
-- Die CI baut mit Xcode. Ob Swift Playgrounds dasselbe übersetzt, zeigt nur das iPad.
+- Microphone and speech recognition are **two separate permissions**; ask for both before starting
+  the recording, otherwise it runs silent.
+- The microphone button has only one gesture. An extra long press swallowed the tap.
+- `id` in saved models must be `var`, otherwise loading assigns new IDs.
+- Calendar appointments only have a weekday (`day`, 0 = Monday), no date.
+- The Info.plist is patched afterwards in the workflow (full-access texts for Calendar and
+  Reminders); in Swift Playgrounds this step is missing.
+- CI builds with Xcode. Only the iPad shows whether Swift Playgrounds compiles the same.
 
-## Geparkte Ideen
+## Parked ideas
 
-- Schnellerfassung: Rückfrage nur bei echter Mehrdeutigkeit (auch mit den Alternativen der
-  Spracherkennung), Rückfrage vorlesen (abschaltbar), iOS-Kurzbefehl.
-- Routine-Editor, Eingabe von Abweichungen, Abend- und Wochenrückblick, Kalender-Abos (ICS).
+- Quick capture: ask back only on real ambiguity (also with the alternatives from
+  speech recognition), read the question aloud (can be switched off), iOS shortcut.
+- Routine editor, entering deviations, evening and weekly review, calendar subscriptions (ICS).
 
-## Nicht übernommene Versuche (Zweige auf GitHub)
+## Attempts not taken over (branches on GitHub)
 
-- `cursor/nocturne-daily-design-c688`: neues Design (PR #14, geschlossen).
-- `cursor/variant-a-script-first-9049`: Morgenbriefing per Skript und Zerlegen langer
-  Aufnahmen in einzelne Karten (PR #16, geschlossen).
+- `cursor/nocturne-daily-design-c688`: new design (PR #14, closed).
+- `cursor/variant-a-script-first-9049`: morning briefing by script and splitting long
+  recordings into single cards (PR #16, closed).

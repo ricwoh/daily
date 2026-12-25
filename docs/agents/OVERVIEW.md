@@ -1,16 +1,16 @@
 # Daily
 
-## Was ist das?
-Eine eigene App für iPhone und iPad, die den Tag plant. Termine, Aufgaben und Notizen sind an einem Ort. Die Daten bleiben auf dem Gerät.
+## What is this?
+Your own app for iPhone and iPad that plans the day. Appointments, tasks and notes are in one place. The data stays on the device.
 
-## Was geht schon?
-Man sieht den Tagesplan und ein kurzes Briefing. Man kann Termine, Aufgaben und Notizen anlegen, auch mit der Stimme. Die App kann an Termine erinnern. Eine neue Version kommt ohne Mac auf das iPhone.
+## What works already?
+You see the plan for the day and a short briefing. You can add appointments, tasks and notes, also by voice. The app can remind you of appointments. A new version gets onto the iPhone without a Mac.
 
-## Was passiert gerade?
-Die neuesten Funktionen sind gebaut. Sie sind aber noch nicht alle auf den Geräten ausprobiert.
+## What is happening right now?
+The newest features are built. But not all of them have been tried on the devices yet.
 
-## Was kommt als Nächstes?
-Zuerst wird auf den Geräten getestet. Danach bekommt die App echtes Wetter und Termine mit einem richtigen Datum.
+## What comes next?
+First there is testing on the devices. Then the app gets real weather and appointments with a real date.
 
-## Was brauchen wir von Rico?
-Bitte die neueste Version auf dem iPhone und dem iPad ausprobieren und sagen, was nicht klappt.
+## What do we need from Rico?
+Please try the newest version on the iPhone and the iPad and say what does not work.

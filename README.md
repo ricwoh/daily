@@ -1,24 +1,24 @@
 # Daily
 
-Persönlicher Tagesplaner als native App für iPhone und iPad: Tagesplan, Kalender,
-Aufgaben, Notizen und ein kurzes Tagesbriefing. Die Daten bleiben auf dem Gerät.
+Personal day planner as a native app for iPhone and iPad: day plan, calendar,
+tasks, notes and a short daily briefing. The data stays on the device.
 
-## Installieren (iPhone)
+## Install (iPhone)
 
-In SideStore diese Quelle hinzufügen:
+Add this source in SideStore:
 `https://raw.githubusercontent.com/ricwoh/daily/main/sidestore/source.json`
 
-Einrichtung und Grenzen: [docs/build-and-release.md](docs/build-and-release.md).
+Setup and limits: [docs/build-and-release.md](docs/build-and-release.md).
 
-## Starten aus dem Code (iPad)
+## Start from the code (iPad)
 
-Repo in Working Copy klonen, in der Dateien-App `daily-swift/Daily.swiftpm` antippen,
-es öffnet sich in Swift Playgrounds. Vor dem Arbeiten pullen, danach committen und pushen.
+Clone the repo in Working Copy, tap `daily-swift/Daily.swiftpm` in the Files app,
+it opens in Swift Playgrounds. Pull before working, commit and push afterwards.
 
-## Aufbau
+## Structure
 
 ```
-daily-swift/Daily.swiftpm/   die App
-docs/                        Dokumentation (Einstieg für Agenten: AGENTS.md)
-scripts/, sidestore/         Release und SideStore-Quelle
+daily-swift/Daily.swiftpm/   the app
+docs/                        documentation (entry point for agents: AGENTS.md)
+scripts/, sidestore/         release and SideStore source
 ```
